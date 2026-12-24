@@ -56,7 +56,7 @@ Réglages FC : FC max et FC seuil (LTHR) sont estimés automatiquement (LTHR = 8
 
 | Service | Usage | Limites publiques |
 |---|---|---|
-| Overpass API (3 instances : `overpass-api.de`, `overpass.kumi.systems`, `overpass.private.coffee`) | chemins OSM | partageable ; retries temporisés sur 429/502/503/504, repli automatique sans les petites routes, message d'erreur explicite |
+| Overpass API (5 instances : `overpass-api.de`, `kumi.systems`, `private.coffee`, `z` et `lz4.overpass-api.de`) | chemins OSM | retries temporisés sur 429/502/503/504, timeout client 35 s, repli sans petites routes puis zone réduite (−40 %), messages d'erreur explicites |
 | OpenTopoData (SRTM 30 m) | altitudes | 100 positions/requête, 1 requête/s, 1000 requêtes/jour |
 | Tuiles OpenStreetMap / OpenTopoMap | fond de carte | usage modéré |
 

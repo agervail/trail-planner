@@ -11,9 +11,12 @@ const ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
+  'https://z.overpass-api.de/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter',
 ];
 
 const RETRIABLE_STATUS = [429, 502, 503, 504];
+const REQUEST_TIMEOUT_MS = 35000;
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -28,16 +31,31 @@ function parseWays(data) {
     }));
 }
 
-async function tryEndpoints(query, fetchFn) {
+async function fetchWithTimeout(fetchFn, url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function tryEndpoints(query, fetchFn, timeoutMs) {
   let error = null;
   let retriable = false;
   for (const url of ENDPOINTS) {
     try {
-      const res = await fetchFn(url, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(query),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      });
+      const res = await fetchWithTimeout(
+        fetchFn,
+        url,
+        {
+          method: 'POST',
+          body: 'data=' + encodeURIComponent(query),
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        },
+        timeoutMs
+      );
       if (RETRIABLE_STATUS.includes(res.status)) {
         error = new Error('Overpass HTTP ' + res.status);
         retriable = true;
@@ -56,7 +74,7 @@ async function tryEndpoints(query, fetchFn) {
       }
       return { ways };
     } catch (e) {
-      error = e;
+      error = e && e.name === 'AbortError' ? new Error('délai de connexion dépassé') : e;
       retriable = true;
     }
   }
@@ -65,9 +83,9 @@ async function tryEndpoints(query, fetchFn) {
 
 function friendlyError(error) {
   const detail = error ? error.message : 'erreur inconnue';
-  if (/HTTP (429|502|503|504)/.test(detail)) {
+  if (/HTTP (429|502|503|504)/.test(detail) || /délai/.test(detail)) {
     return new Error(
-      `Serveurs Overpass surchargés ou trop lents (${detail}). Réessayez dans une minute ; vous pouvez aussi réduire la durée cible (zone de recherche plus petite) ou décocher « Autoriser les petites routes ».`
+      `Les serveurs publics Overpass sont saturés ou en panne en ce moment (${detail}) — ce n'est ni votre appareil ni vos réglages, et vos activités sont conservées. Réessayez dans quelques minutes ; au besoin, réduisez la durée cible ou décochez « Autoriser les petites routes ».`
     );
   }
   if (/Aucun chemin/.test(detail)) return error;
@@ -81,28 +99,47 @@ export async function fetchTrailWays(lat, lon, radius, includeRoads, fetchFn = f
     options = fetchFn;
     fetchFn = options.fetchFn || fetch;
   }
-  const { retries = 1, retryDelayMs = 5000, onStatus = null, sleepFn = sleep } = options;
-  const variants = includeRoads ? [true, false] : [false];
-  let outcome = { error: new Error('erreur inconnue'), retriable: false };
+  const {
+    retries = 1,
+    retryDelayMs = 8000,
+    onStatus = null,
+    sleepFn = sleep,
+    requestTimeoutMs = REQUEST_TIMEOUT_MS,
+  } = options;
 
-  for (let v = 0; v < variants.length; v++) {
-    const query = buildOverpassQuery(lat, lon, radius, variants[v]);
-    for (let round = 0; round <= retries; round++) {
-      outcome = await tryEndpoints(query, fetchFn);
+  const configs = [];
+  if (includeRoads) configs.push({ roads: true, radius });
+  configs.push({
+    roads: false,
+    radius,
+    label: includeRoads ? 'Nouvelle tentative avec une requête allégée (sans les petites routes)…' : null,
+  });
+  if (radius > 1200) {
+    const reduced = Math.max(600, Math.round(radius * 0.6));
+    configs.push({
+      roads: false,
+      radius: reduced,
+      last: true,
+      label: `Nouvelle tentative avec une zone réduite (${(reduced / 1000).toFixed(1)} km) pour alléger la requête…`,
+    });
+  }
+
+  let outcome = { error: new Error('erreur inconnue'), retriable: false };
+  for (const cfg of configs) {
+    if (cfg.label && onStatus) onStatus(cfg.label);
+    const query = buildOverpassQuery(lat, lon, cfg.radius, cfg.roads);
+    const rounds = cfg.last ? 0 : retries;
+    for (let round = 0; round <= rounds; round++) {
+      outcome = await tryEndpoints(query, fetchFn, requestTimeoutMs);
       if (outcome.ways) return outcome.ways;
       if (!outcome.retriable) break;
-      const lastRound = round === retries;
-      const lastVariant = v === variants.length - 1;
-      if (lastRound && lastVariant) break;
-      if (!lastRound) {
+      if (round < rounds) {
         if (onStatus) {
           onStatus(
             `Overpass surchargé (${outcome.error.message}), nouvelle tentative dans ${Math.round(retryDelayMs / 1000)} s…`
           );
         }
         await sleepFn(retryDelayMs * (round + 1));
-      } else if (onStatus) {
-        onStatus('Nouvelle tentative avec une requête allégée (sans les petites routes)…');
       }
     }
     if (!outcome.retriable) break;
