@@ -344,7 +344,9 @@ async function onGenerate() {
     const radius = clamp((dExp * 1000) / 2.2, 800, 8000);
     setStatus(`Recherche des chemins dans un rayon de ${(radius / 1000).toFixed(1)} km (Overpass)…`);
     await sleep(30);
-    const ways = await fetchTrailWays(state.start.lat, state.start.lon, radius, includeRoads);
+    const ways = await fetchTrailWays(state.start.lat, state.start.lon, radius, includeRoads, {
+      onStatus: (msg) => setStatus(msg),
+    });
     const graph = buildGraph(ways);
     const nearest = nearestNode(graph, state.start.lat, state.start.lon);
     if (!nearest || nearest.distance > 800) {

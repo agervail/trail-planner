@@ -431,8 +431,61 @@ await testAsync('fetchTrailWays : parsing et repli sur endpoint secondaire', asy
   assert.equal(calls, 2);
   assert.equal(ways.length, 1);
   assert.equal(ways[0].geometry.length, 2);
-  const failing = async () => ({ ok: false, status: 504 });
-  await assert.rejects(() => fetchTrailWays(45, 6, 1000, false, failing));
+});
+
+await testAsync('fetchTrailWays : réessaie après des 504 puis réussit', async () => {
+  const payload = {
+    elements: [
+      { type: 'way', tags: { highway: 'path' }, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] },
+    ],
+  };
+  let calls = 0;
+  const statuses = [];
+  const fetchFn = async () => {
+    calls++;
+    if (calls <= 3) return { ok: false, status: 504 };
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  const ways = await fetchTrailWays(45, 6, 1000, false, fetchFn, {
+    retries: 1,
+    sleepFn: async () => {},
+    onStatus: (m) => statuses.push(m),
+  });
+  assert.equal(calls, 4, '3 endpoints en échec puis succès au round suivant');
+  assert.equal(ways.length, 1);
+  assert.ok(statuses.some((m) => m.includes('nouvelle tentative')));
+});
+
+await testAsync('fetchTrailWays : repli sans routes puis erreur explicite si 504 persistants', async () => {
+  let calls = 0;
+  const statuses = [];
+  const fetchFn = async () => {
+    calls++;
+    return { ok: false, status: 504 };
+  };
+  await assert.rejects(
+    () =>
+      fetchTrailWays(45, 6, 1000, true, fetchFn, {
+        retries: 0,
+        sleepFn: async () => {},
+        onStatus: (m) => statuses.push(m),
+      }),
+    (e) => /surchargés/.test(e.message) && /petites routes/.test(e.message)
+  );
+  assert.equal(calls, 6, '3 endpoints × 2 variantes (avec puis sans routes)');
+  assert.ok(statuses.some((m) => m.includes('allégée')));
+});
+
+await testAsync('fetchTrailWays : erreur non retransmissible sans retry (forme options)', async () => {
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    return { ok: false, status: 400 };
+  };
+  await assert.rejects(() =>
+    fetchTrailWays(45, 6, 1000, false, { fetchFn, retries: 2, sleepFn: async () => {} })
+  );
+  assert.equal(calls, 3, 'aucun retry sur HTTP 400');
 });
 
 console.log('--- elevation ---');
