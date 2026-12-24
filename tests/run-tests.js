@@ -3,7 +3,7 @@ import { haversine, bearing, angleDiff, mulberry32, nodeKey } from '../js/geo.js
 import { elevationStats, movingTimeSec, timeWeightedAvg } from '../js/profile.js';
 import { parseGpx } from '../js/gpx.js';
 import { parseFit } from '../js/fit.js';
-import { computeActivityStats, detectSport } from '../js/activity.js';
+import { computeActivityStats, detectSport, findDuplicate } from '../js/activity.js';
 import {
   fitModel,
   predictMinutes,
@@ -170,6 +170,24 @@ test('detectSport', () => {
   assert.equal(detectSport('Sortie', 'Other'), 'autre');
   assert.equal(detectSport(null, null, 1), 'course');
   assert.equal(detectSport(null, null, 2), 'vtt');
+});
+
+test('findDuplicate : ré-imports détectés, vraies nouveautés conservées', () => {
+  const base = {
+    id: 'x', sport: 'course', distanceKm: 8.574, ascentM: 483, durationSec: 4314,
+    avgHr: 156, maxHr: 179, date: 1763550000000, name: 'Trail', source: 'gpx',
+  };
+  const existing = [base];
+  assert.ok(findDuplicate(existing, { ...base, id: 'y' }), 'même fichier ré-importé');
+  assert.ok(
+    findDuplicate(existing, { ...base, id: 'z', date: base.date + 30000, distanceKm: 8.6, source: 'fit' }),
+    'même sortie importée en FIT (léger décalage de timestamp)'
+  );
+  assert.equal(findDuplicate(existing, { ...base, id: 'w', date: base.date + 86400000 }), null, 'autre jour');
+  assert.equal(findDuplicate(existing, { ...base, id: 'v', distanceKm: 9.5 }), null, 'distance différente');
+  assert.equal(findDuplicate(existing, { ...base, id: 'u', durationSec: 5000 }), null, 'durée différente');
+  assert.equal(findDuplicate(existing, { ...base, id: 't', date: null, name: null }), null, 'sans date ni nom');
+  assert.ok(findDuplicate([{ ...base, date: null }], { ...base, id: 's', date: null }), 'même nom sans date');
 });
 
 console.log('--- fit ---');

@@ -6,7 +6,7 @@ Site **100 % statique** (HTML + modules ES JavaScript, Leaflet via CDN) : aucun 
 
 ## Fonctionnalités
 
-- **Calibration personnelle** : importez vos fichiers `.gpx` ou `.fit` (glisser-déposer). Pour chaque activité : distance, D+, temps en mouvement, FC moyenne/max. Détection automatique du sport (course / rando / VTT), modifiable à la main.
+- **Calibration personnelle** : importez vos fichiers `.gpx` ou `.fit` (glisser-déposer). Pour chaque activité : distance, D+, temps en mouvement, FC moyenne/max. Détection automatique du sport (course / rando / VTT), modifiable à la main. **Détection des doublons à l'import** (même sortie ré-importée, y compris dans un autre format) ; activités et modèle persistés dans le `localStorage`, les nouveaux imports affinent le modèle existant.
 - **Modèle d'estimation intelligent** :
   - régression linéaire `temps = a × distance + b × D+` (moindres carrés sous contrainte de positivité) ;
   - **normalisation par la fréquence cardiaque** : chaque activité est ramenée à une intensité d'endurance de référence (IF = FC moy / FC seuil, référence 0,80) avant la régression — le curseur d'effort (tranquille / endurance / soutenu) ajuste ensuite la durée prédite et estime la FC moyenne attendue ;

@@ -1,6 +1,6 @@
 import { parseGpx } from './gpx.js';
 import { parseFit } from './fit.js';
-import { computeActivityStats, SPORTS } from './activity.js';
+import { computeActivityStats, SPORTS, findDuplicate } from './activity.js';
 import { fitModel, expectedDistanceKm, medianAscentRatio } from './model.js';
 import { buildGraph, nearestNode } from './graph.js';
 import { fetchTrailWays } from './overpass.js';
@@ -217,6 +217,7 @@ async function onFiles(fileList) {
   const files = Array.from(fileList);
   if (!files.length) return;
   let ok = 0;
+  const duplicates = [];
   for (const file of files) {
     try {
       setStatus(`Lecture de ${file.name}…`);
@@ -224,11 +225,16 @@ async function onFiles(fileList) {
       const isFit = sniffFit(buffer);
       const parsed = isFit ? parseFit(buffer) : parseGpx(new TextDecoder().decode(buffer));
       const stats = computeActivityStats(parsed, isFit ? 'fit' : 'gpx');
-      state.activities.push({
+      const candidate = {
         id: Date.now() + '-' + Math.random().toString(36).slice(2, 8),
         fileName: file.name,
         ...stats,
-      });
+      };
+      if (findDuplicate(state.activities, candidate)) {
+        duplicates.push(file.name);
+        continue;
+      }
+      state.activities.push(candidate);
       ok++;
     } catch (e) {
       setStatus(`Erreur sur ${file.name} : ${e.message}`, true);
@@ -237,7 +243,12 @@ async function onFiles(fileList) {
   save(LS_ACTIVITIES, state.activities);
   refit();
   renderActivities();
-  if (ok) setStatus(`${ok} activité(s) importée(s). Le modèle « ${(SPORTS[state.sport] || SPORTS.autre).label} » a été recalculé.`);
+  const parts = [];
+  if (ok) parts.push(`${ok} activité(s) importée(s)`);
+  if (duplicates.length) parts.push(`${duplicates.length} doublon(s) ignoré(s) : ${duplicates.join(', ')}`);
+  if (parts.length) {
+    setStatus(parts.join(' — ') + `. Modèle « ${(SPORTS[state.sport] || SPORTS.autre).label} » recalculé.`);
+  }
 }
 
 function sniffFit(buffer) {

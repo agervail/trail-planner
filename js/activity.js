@@ -82,3 +82,20 @@ export function computeActivityStats(parsed, source) {
     source,
   };
 }
+
+export function findDuplicate(activities, candidate) {
+  const dTol = Math.max(0.05, candidate.distanceKm * 0.02);
+  return (
+    activities.find((a) => {
+      if (candidate.date != null && a.date != null) {
+        if (Math.abs(a.date - candidate.date) > 120000) return false;
+      } else if (candidate.name && a.name) {
+        if (a.name !== candidate.name) return false;
+      } else {
+        return false;
+      }
+      if (Math.abs(a.distanceKm - candidate.distanceKm) > dTol) return false;
+      return Math.abs(a.durationSec - candidate.durationSec) <= 30;
+    }) || null
+  );
+}
