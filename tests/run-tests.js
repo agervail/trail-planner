@@ -1,0 +1,537 @@
+import assert from 'node:assert/strict';
+import { haversine, bearing, angleDiff, mulberry32, nodeKey } from '../js/geo.js';
+import { elevationStats, movingTimeSec, timeWeightedAvg } from '../js/profile.js';
+import { parseGpx } from '../js/gpx.js';
+import { parseFit } from '../js/fit.js';
+import { computeActivityStats, detectSport } from '../js/activity.js';
+import {
+  fitModel,
+  predictMinutes,
+  expectedDistanceKm,
+  medianAscentRatio,
+  estimateLthr,
+} from '../js/model.js';
+import { buildGraph, dijkstra, nearestNode, surfaceFactor } from '../js/graph.js';
+import { buildOverpassQuery, fetchTrailWays } from '../js/overpass.js';
+import { sampleElevations, interpolateElevations, makeCache } from '../js/elevation.js';
+import { generateLoops, loopToGpx } from '../js/loops.js';
+import { buildFit } from './fit-builder.js';
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log('ok   - ' + name);
+  } catch (e) {
+    failed++;
+    console.error('FAIL - ' + name + '\n       ' + e.message);
+  }
+}
+
+async function testAsync(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log('ok   - ' + name);
+  } catch (e) {
+    failed++;
+    console.error('FAIL - ' + name + '\n       ' + (e.stack || e.message));
+  }
+}
+
+function approx(actual, expected, tol, label) {
+  assert.ok(
+    Math.abs(actual - expected) <= tol,
+    `${label || 'valeur'} : attendu ${expected} ± ${tol}, obtenu ${actual}`
+  );
+}
+
+console.log('--- geo ---');
+test('haversine Paris-Lyon ~ 392 km', () => {
+  const d = haversine(48.8566, 2.3522, 45.764, 4.8357);
+  approx(d, 392000, 6000, 'distance');
+});
+test('bearing nord / est', () => {
+  approx(bearing(0, 0, 1, 0), 0, 1e-6, 'nord');
+  approx(bearing(0, 0, 0, 1), 90, 1e-6, 'est');
+});
+test('angleDiff gère le bouclage 360°', () => {
+  assert.equal(angleDiff(10, 350), 20);
+  assert.equal(angleDiff(90, 90), 0);
+});
+test('mulberry32 déterministe et borné', () => {
+  const a = mulberry32(42);
+  const b = mulberry32(42);
+  for (let i = 0; i < 5; i++) {
+    const v = a();
+    assert.equal(v, b());
+    assert.ok(v >= 0 && v < 1);
+  }
+});
+
+console.log('--- profile ---');
+test('elevationStats : montée puis descente', () => {
+  const { gain, loss } = elevationStats([0, 10, 20, 15, 5], 4);
+  assert.equal(gain, 20);
+  assert.equal(loss, 15);
+});
+test('elevationStats : filtre le bruit sous le seuil', () => {
+  const { gain, loss } = elevationStats([0, 2, 1, 3, 2, 4], 4);
+  assert.equal(gain, 4);
+  assert.equal(loss, 0);
+});
+test('elevationStats : descente seule', () => {
+  const { gain, loss } = elevationStats([10, 5, 0], 4);
+  assert.equal(gain, 0);
+  assert.equal(loss, 10);
+});
+test('elevationStats : creux puis remontée', () => {
+  const { gain, loss } = elevationStats([0, 10, 5, 15], 4);
+  assert.equal(gain, 20);
+  assert.equal(loss, 5);
+});
+test('movingTimeSec exclut les arrêts', () => {
+  const pts = [
+    { lat: 0, lon: 0, time: 0 },
+    { lat: 0, lon: 0.001, time: 10000 },
+    { lat: 0, lon: 0.001, time: 70000 },
+    { lat: 0, lon: 0.002, time: 80000 },
+  ];
+  assert.equal(movingTimeSec(pts), 20);
+});
+test('timeWeightedAvg', () => {
+  approx(timeWeightedAvg([{ time: 0, value: 100 }, { time: 10000, value: 200 }]), 150, 1e-9, 'moyenne');
+  assert.equal(timeWeightedAvg([{ time: 0, value: 140 }]), 140);
+  assert.equal(timeWeightedAvg([]), null);
+});
+
+console.log('--- gpx ---');
+const GPX_SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxdata="http://www.cluetrust.com/XML/GPXDATA/1/0" creator="COROS Wearables" version="1.1">
+ <trk>
+  <name>Test Trail</name>
+  <type>running</type>
+  <trkseg>
+   <trkpt lat="45.0000" lon="6.0000">
+    <ele>1000</ele><time>2024-01-01T08:00:00Z</time>
+    <extensions><gpxdata:hr>120</gpxdata:hr><gpxdata:distance>0.00</gpxdata:distance></extensions>
+   </trkpt>
+   <trkpt lat="45.0010" lon="6.0000">
+    <ele>1010</ele><time>2024-01-01T08:00:10Z</time>
+    <extensions><gpxdata:hr>140</gpxdata:hr><gpxdata:distance>111.19</gpxdata:distance></extensions>
+   </trkpt>
+   <trkpt lat="45.0020" lon="6.0000">
+    <ele>1005</ele><time>2024-01-01T08:00:20Z</time>
+    <extensions><gpxdata:hr>160</gpxdata:hr><gpxdata:distance>222.38</gpxdata:distance></extensions>
+   </trkpt>
+   <trkpt lat="45.0020" lon="6.0000">
+    <ele>1005</ele><time>2024-01-01T08:01:20Z</time>
+    <extensions><gpxdata:hr>150</gpxdata:hr><gpxdata:distance>222.38</gpxdata:distance></extensions>
+   </trkpt>
+   <trkpt lat="45.0030" lon="6.0000">
+    <ele>1015</ele><time>2024-01-01T08:01:30Z</time>
+    <extensions><gpxdata:hr>155</gpxdata:hr><gpxdata:distance>333.57</gpxdata:distance></extensions>
+   </trkpt>
+  </trkseg>
+ </trk>
+</gpx>`;
+
+test('parseGpx : points, nom, type, extensions COROS', () => {
+  const g = parseGpx(GPX_SAMPLE);
+  assert.equal(g.name, 'Test Trail');
+  assert.equal(g.type, 'running');
+  assert.equal(g.points.length, 5);
+  assert.equal(g.points[1].hr, 140);
+  assert.equal(g.points[1].ele, 1010);
+  assert.equal(g.points[1].distance, 111.19);
+  assert.equal(g.points[1].time, Date.parse('2024-01-01T08:00:10Z'));
+});
+
+test('computeActivityStats sur GPX COROS', () => {
+  const stats = computeActivityStats(parseGpx(GPX_SAMPLE), 'gpx');
+  approx(stats.distanceKm, 0.33357, 1e-6, 'distance device');
+  assert.equal(stats.ascentM, 20);
+  assert.equal(stats.descentM, 5);
+  assert.equal(stats.durationSec, 30);
+  assert.equal(stats.elapsedSec, 90);
+  assert.equal(stats.avgHr, 149);
+  assert.equal(stats.maxHr, 160);
+  assert.equal(stats.sport, 'course');
+  assert.equal(stats.date, Date.parse('2024-01-01T08:00:00Z'));
+});
+
+test('detectSport', () => {
+  assert.equal(detectSport('La Combe-de-Lancey Vélo tout terrain', 'Other'), 'vtt');
+  assert.equal(detectSport('Randonnée du Mont Blanc', null), 'rando');
+  assert.equal(detectSport('Test Trail', 'running'), 'course');
+  assert.equal(detectSport('Sortie', 'Other'), 'autre');
+  assert.equal(detectSport(null, null, 1), 'course');
+  assert.equal(detectSport(null, null, 2), 'vtt');
+});
+
+console.log('--- fit ---');
+const FIT_BUFFER = buildFit({
+  records: [
+    { timestamp: 1000000, lat: 45.2, lon: 5.9, ele: 800, hr: 140, distance: 0 },
+    { timestamp: 1000010, lat: 45.201, lon: 5.9, ele: 810, hr: 0xff, distance: 111.19 },
+    { timestamp: 1000020, lat: 45.202, lon: 5.9, ele: 805, hr: 160, distance: 222.38 },
+  ],
+  session: {
+    timestamp: 1000020,
+    startTime: 1000000,
+    elapsed: 90,
+    timer: 80,
+    distance: 222.38,
+    avgHr: 150,
+    maxHr: 175,
+    ascent: 25,
+    sport: 1,
+  },
+});
+
+test('parseFit : records et session', () => {
+  const fit = parseFit(FIT_BUFFER);
+  assert.equal(fit.points.length, 3);
+  approx(fit.points[0].lat, 45.2, 1e-6, 'lat');
+  approx(fit.points[0].lon, 5.9, 1e-6, 'lon');
+  assert.equal(fit.points[0].ele, 800);
+  assert.equal(fit.points[0].hr, 140);
+  assert.equal(fit.points[0].time, 631065600000 + 1000000 * 1000);
+  assert.equal(fit.points[1].hr, null, 'valeur invalide 0xFF ignorée');
+  assert.equal(fit.points[2].ele, 805);
+  approx(fit.points[2].distance, 222.38, 1e-6, 'distance');
+  assert.equal(fit.session.timer, 80);
+  assert.equal(fit.session.elapsed, 90);
+  approx(fit.session.distance, 222.38, 1e-6, 'distance session');
+  assert.equal(fit.session.avgHr, 150);
+  assert.equal(fit.session.maxHr, 175);
+  assert.equal(fit.session.ascent, 25);
+  assert.equal(fit.session.sport, 1);
+});
+
+test('parseFit rejette un buffer invalide', () => {
+  assert.throws(() => parseFit(new Uint8Array([1, 2, 3]).buffer));
+  assert.throws(() => parseFit(new Uint8Array(20).buffer));
+});
+
+test('computeActivityStats sur FIT', () => {
+  const stats = computeActivityStats(parseFit(FIT_BUFFER), 'fit');
+  approx(stats.distanceKm, 0.22238, 1e-6, 'distance');
+  assert.equal(stats.ascentM, 10);
+  assert.equal(stats.descentM, 5);
+  assert.equal(stats.durationSec, 20);
+  assert.equal(stats.avgHr, 150);
+  assert.equal(stats.maxHr, 160);
+  assert.equal(stats.sport, 'course');
+});
+
+console.log('--- model ---');
+function makeActivity(id, sport, d, u, tHours, avgHr = null, maxHr = null) {
+  return {
+    id,
+    sport,
+    distanceKm: d,
+    ascentM: u * 1000,
+    durationSec: Math.round(tHours * 3600),
+    avgHr,
+    maxHr,
+    date: null,
+    source: 'gpx',
+  };
+}
+
+test('fitModel retrouve les coefficients (sans FC)', () => {
+  const acts = [
+    makeActivity('a1', 'course', 10, 0.5, 0.22 * 10 + 1.5 * 0.5),
+    makeActivity('a2', 'course', 5, 0.2, 0.22 * 5 + 1.5 * 0.2),
+    makeActivity('a3', 'course', 15, 0.8, 0.22 * 15 + 1.5 * 0.8),
+    makeActivity('a4', 'course', 8, 0.1, 0.22 * 8 + 1.5 * 0.1),
+    makeActivity('a5', 'course', 12, 1.0, 0.22 * 12 + 1.5 * 1.0),
+  ];
+  const m = fitModel(acts, 'course', {});
+  assert.equal(m.source, 'regression');
+  assert.equal(m.hrNormalized, false);
+  assert.equal(m.n, 5);
+  approx(m.a, 0.22, 0.002, 'coef distance');
+  approx(m.b, 1.5, 0.02, 'coef D+');
+  approx(m.r2, 1, 0.001, 'R²');
+});
+
+test('fitModel normalise par la FC et prédit selon l\'effort', () => {
+  const acts = [
+    makeActivity('b1', 'course', 10, 0.5, 2.95, 136, 170),
+    makeActivity('b2', 'course', 10, 0.5, (2.95 * 0.8) / 0.9, 153, 170),
+    makeActivity('b3', 'course', 5, 0.2, 1.4, 136, 170),
+    makeActivity('b4', 'course', 5, 0.2, (1.4 * 0.8) / 0.9, 153, 170),
+  ];
+  const m = fitModel(acts, 'course', { lthr: 170 });
+  assert.equal(m.hrNormalized, true);
+  approx(m.a, 0.22, 0.002, 'coef distance');
+  approx(m.b, 1.5, 0.02, 'coef D+');
+  approx(predictMinutes(m, 10, 500, 0.8), 177, 0.5, 'prédiction endurance');
+  approx(predictMinutes(m, 10, 500, 0.9), (2.95 * 0.8 * 60) / 0.9, 0.5, 'prédiction soutenue');
+  approx(expectedDistanceKm(m, 2.95, 0.8, 0.05), 10, 0.05, 'distance attendue');
+  const d = expectedDistanceKm(m, 2.95, 0.9, 0.05);
+  approx(predictMinutes(m, d, d * 0.05 * 1000, 0.9), 177, 0.5, 'cohérence inverse');
+});
+
+test('fitModel exclut les valeurs aberrantes', () => {
+  const acts = [
+    makeActivity('c1', 'course', 10, 0.5, 0.2 * 10 + 1.0 * 0.5),
+    makeActivity('c2', 'course', 5, 0.2, 0.2 * 5 + 1.0 * 0.2),
+    makeActivity('c3', 'course', 15, 0.8, 0.2 * 15 + 1.0 * 0.8),
+    makeActivity('c4', 'course', 8, 0.1, 0.2 * 8 + 1.0 * 0.1),
+    makeActivity('c5', 'course', 12, 1.0, 0.2 * 12 + 1.0 * 1.0),
+    makeActivity('c6', 'course', 9, 0.3, 0.2 * 9 + 1.0 * 0.3),
+    makeActivity('cOut', 'course', 11, 0.4, 9.5),
+  ];
+  const m = fitModel(acts, 'course', {});
+  assert.deepEqual(m.excludedIds, ['cOut']);
+  assert.equal(m.n, 6);
+  approx(m.a, 0.2, 0.01, 'coef distance');
+  approx(m.b, 1.0, 0.05, 'coef D+');
+});
+
+test('fitModel : repli Naismith et filtrage par sport', () => {
+  const m0 = fitModel([], 'course', {});
+  assert.equal(m0.source, 'naismith');
+  assert.equal(m0.a, 0.1);
+  assert.equal(m0.b, 1.0);
+  const acts = [makeActivity('v1', 'vtt', 20, 0.5, 2.0, 140, 180)];
+  const m1 = fitModel(acts, 'course', {});
+  assert.equal(m1.source, 'naismith', 'une activité VTT ne calibre pas la course');
+  assert.equal(m1.n, 0);
+  const m2 = fitModel(acts, 'vtt', {});
+  assert.equal(m2.source, 'naismith');
+  assert.equal(m2.n, 1);
+  approx(m2.a, 0.0667, 1e-4, 'preset vtt');
+});
+
+test('medianAscentRatio et estimateLthr', () => {
+  const acts = [
+    makeActivity('r1', 'course', 10, 1.0, 2),
+    makeActivity('r2', 'course', 10, 0.5, 2),
+    makeActivity('r3', 'course', 10, 2.0, 2),
+  ];
+  approx(medianAscentRatio(acts), 0.1, 1e-9, 'ratio médian');
+  assert.equal(medianAscentRatio([]), 0.08);
+  const hrActs = [makeActivity('h1', 'course', 10, 0.5, 2, 150, 180), makeActivity('h2', 'course', 10, 0.5, 2, 150, 190)];
+  assert.equal(estimateLthr(hrActs, {}), Math.round(190 * 0.87));
+  assert.equal(estimateLthr(hrActs, { lthr: 172 }), 172);
+  assert.equal(estimateLthr(hrActs, { hrMax: 200 }), 174);
+});
+
+console.log('--- graph ---');
+function gridWays() {
+  const ways = [];
+  const lats = [45, 45.005, 45.01, 45.015];
+  const lons = [6, 6.005, 6.01, 6.015];
+  for (const lat of lats) {
+    ways.push({
+      tags: { highway: 'path' },
+      geometry: lons.map((lon) => ({ lat, lon })),
+    });
+  }
+  for (const lon of lons) {
+    ways.push({
+      tags: { highway: 'path' },
+      geometry: lats.map((lat) => ({ lat, lon })),
+    });
+  }
+  return ways;
+}
+
+test('buildGraph déduplique les nœuds partagés', () => {
+  const g = buildGraph([
+    { tags: { highway: 'path' }, geometry: [{ lat: 0, lon: 0 }, { lat: 0, lon: 0.01 }, { lat: 0, lon: 0.02 }] },
+    { tags: { highway: 'track' }, geometry: [{ lat: 0, lon: 0.01 }, { lat: 0.01, lon: 0.01 }] },
+  ]);
+  assert.equal(g.nodes.length, 4);
+  assert.equal(g.adj.get(g.index.get(nodeKey(0, 0.01))).length, 3);
+});
+
+test('dijkstra plus court chemin et absence de chemin', () => {
+  const g = buildGraph([
+    { tags: { highway: 'path' }, geometry: [{ lat: 0, lon: 0 }, { lat: 0, lon: 0.01 }, { lat: 0, lon: 0.02 }] },
+    { tags: { highway: 'track' }, geometry: [{ lat: 0, lon: 0.01 }, { lat: 0.01, lon: 0.01 }] },
+    { tags: { highway: 'path' }, geometry: [{ lat: 0, lon: 0.02 }, { lat: 0.01, lon: 0.02 }, { lat: 0.01, lon: 0.01 }] },
+  ]);
+  const start = g.index.get(nodeKey(0, 0));
+  const goal = g.index.get(nodeKey(0.01, 0.01));
+  const res = dijkstra(g, start, goal, (e) => e.dist);
+  assert.deepEqual(res.path, [start, g.index.get(nodeKey(0, 0.01)), goal]);
+  assert.equal(dijkstra(g, start, 999, (e) => e.dist), null);
+});
+
+test('dijkstra respecte le sens unique', () => {
+  const g = buildGraph([
+    { tags: { highway: 'path', oneway: 'yes' }, geometry: [{ lat: 0, lon: 0 }, { lat: 0, lon: 0.01 }] },
+  ]);
+  const a = g.index.get(nodeKey(0, 0));
+  const b = g.index.get(nodeKey(0, 0.01));
+  assert.ok(dijkstra(g, a, b, (e) => e.dist));
+  assert.equal(dijkstra(g, b, a, (e) => e.dist), null);
+});
+
+test('nearestNode et surfaceFactor', () => {
+  const g = buildGraph(gridWays());
+  const near = nearestNode(g, 45.0001, 6.0001);
+  assert.equal(near.node.id, g.index.get(nodeKey(45, 6)));
+  assert.ok(near.distance < 200);
+  assert.equal(surfaceFactor('path'), 1);
+  assert.equal(surfaceFactor('residential'), 1.7);
+  assert.equal(surfaceFactor('inconnu'), 1.3);
+});
+
+console.log('--- overpass ---');
+test('buildOverpassQuery', () => {
+  const q = buildOverpassQuery(45.2, 5.9, 1500, false);
+  assert.ok(q.includes('around:1500,45.200000,5.900000'));
+  assert.ok(q.includes('path|footway|track'));
+  assert.ok(!q.includes('residential'));
+  const q2 = buildOverpassQuery(45.2, 5.9, 1500, true);
+  assert.ok(q2.includes('residential'));
+});
+
+await testAsync('fetchTrailWays : parsing et repli sur endpoint secondaire', async () => {
+  const payload = {
+    elements: [
+      { type: 'way', tags: { highway: 'path' }, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] },
+      { type: 'node', lat: 1, lon: 2 },
+    ],
+  };
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    if (calls === 1) throw new Error('endpoint HS');
+    return { ok: true, json: async () => payload };
+  };
+  const ways = await fetchTrailWays(45, 6, 1000, false, fetchFn);
+  assert.equal(calls, 2);
+  assert.equal(ways.length, 1);
+  assert.equal(ways[0].geometry.length, 2);
+  const failing = async () => ({ ok: false, status: 504 });
+  await assert.rejects(() => fetchTrailWays(45, 6, 1000, false, failing));
+});
+
+console.log('--- elevation ---');
+function fakeStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+  };
+}
+
+await testAsync('sampleElevations : batching, cache, progression', async () => {
+  const points = [];
+  for (let i = 0; i < 150; i++) points.push({ lat: 45 + i * 0.0001, lon: 6 });
+  let calls = 0;
+  const fetchFn = async (url) => {
+    calls++;
+    const locations = url.split('locations=')[1].split('|');
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ results: locations.map(() => ({ elevation: 500 })) }),
+    };
+  };
+  const storage = fakeStorage();
+  const cache = makeCache(storage);
+  const progress = [];
+  const results = await sampleElevations(points, {
+    cache,
+    fetchFn,
+    batchSize: 100,
+    delayMs: 0,
+    onProgress: (d, t) => progress.push([d, t]),
+  });
+  assert.equal(calls, 2);
+  assert.ok(results.every((r) => r === 500));
+  assert.deepEqual(progress, [[100, 150], [150, 150]]);
+  const again = await sampleElevations(points, { cache, fetchFn, batchSize: 100, delayMs: 0 });
+  assert.equal(calls, 2, 'le cache évite tout nouvel appel');
+  assert.ok(again.every((r) => r === 500));
+});
+
+test('interpolateElevations comble les trous', () => {
+  const way = {
+    tags: { highway: 'path' },
+    geometry: [
+      { lat: 0, lon: 0 },
+      { lat: 0, lon: 0.001 },
+      { lat: 0, lon: 0.002 },
+      { lat: 0, lon: 0.003 },
+    ],
+  };
+  const g = buildGraph([way]);
+  g.nodes[0].ele = 100;
+  g.nodes[3].ele = 400;
+  interpolateElevations(g, [way]);
+  approx(g.nodes[1].ele, 200, 1e-9, 'nœud 1');
+  approx(g.nodes[2].ele, 300, 1e-9, 'nœud 2');
+});
+
+console.log('--- loops ---');
+function elevatedGrid() {
+  const g = buildGraph(gridWays());
+  for (const n of g.nodes) {
+    n.ele = 500 + (n.lat - 45) * 10000 + (n.lon - 6) * 5000;
+  }
+  return g;
+}
+
+const LOOP_MODEL = { a: 0.2, b: 1.667, hrNormalized: false, refIF: 0.8, source: 'naismith' };
+
+test('generateLoops produit des boucles valides et déterministes', () => {
+  const g = elevatedGrid();
+  const startId = g.index.get(nodeKey(45.005, 6.005));
+  const opts = {
+    graph: g,
+    startId,
+    model: LOOP_MODEL,
+    targetMinutes: 60,
+    tolerance: 0.15,
+    ascentRatio: 0.08,
+    seed: 42,
+    iterations: 200,
+  };
+  const loops = generateLoops(opts);
+  assert.ok(loops.length >= 1, 'au moins une boucle trouvée');
+  assert.ok(loops.length <= 4);
+  for (const loop of loops) {
+    assert.equal(loop.nodeIds[0], startId, 'la boucle part du départ');
+    assert.equal(loop.nodeIds[loop.nodeIds.length - 1], startId, 'la boucle revient au départ');
+    assert.equal(loop.coords.length, loop.nodeIds.length);
+    assert.ok(loop.distanceKm > 0.5);
+    assert.ok(loop.minutes > 0 && isFinite(loop.minutes));
+    assert.ok(loop.ascentM >= 0);
+    assert.equal(typeof loop.inTolerance, 'boolean');
+  }
+  const loops2 = generateLoops(opts);
+  approx(loops2[0].distanceKm, loops[0].distanceKm, 1e-9, 'déterminisme (même seed)');
+});
+
+test('loopToGpx génère un GPX valide', () => {
+  const g = elevatedGrid();
+  const startId = g.index.get(nodeKey(45.005, 6.005));
+  const loops = generateLoops({
+    graph: g,
+    startId,
+    model: LOOP_MODEL,
+    targetMinutes: 60,
+    seed: 7,
+    iterations: 100,
+  });
+  assert.ok(loops.length >= 1);
+  const gpx = loopToGpx(loops[0], 'Ma <boucle>');
+  assert.ok(gpx.includes('<name>Ma &lt;boucle&gt;</name>'));
+  assert.equal(gpx.match(/<trkpt /g).length, loops[0].coords.length);
+  assert.ok(gpx.includes('<ele>'));
+});
+
+console.log(`\n${passed} tests réussis, ${failed} échoués`);
+if (failed > 0) process.exit(1);

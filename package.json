@@ -1,0 +1,10 @@
+{
+  "name": "trail-planner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Générateur de boucles de sortie calibré sur vos traces GPX/FIT — site 100 % statique (GitHub Pages)",
+  "scripts": {
+    "test": "node tests/run-tests.js"
+  }
+}

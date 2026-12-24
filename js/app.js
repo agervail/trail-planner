@@ -1,0 +1,453 @@
+import { parseGpx } from './gpx.js';
+import { parseFit } from './fit.js';
+import { computeActivityStats, SPORTS } from './activity.js';
+import { fitModel, expectedDistanceKm, medianAscentRatio } from './model.js';
+import { buildGraph, nearestNode } from './graph.js';
+import { fetchTrailWays } from './overpass.js';
+import { sampleElevations, assignElevations, interpolateElevations, makeCache } from './elevation.js';
+import { generateLoops, loopToGpx } from './loops.js';
+import { clamp } from './geo.js';
+
+const LS_ACTIVITIES = 'tp_activities_v1';
+const LS_SETTINGS = 'tp_settings_v1';
+const LS_START = 'tp_start_v1';
+const LOOP_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231'];
+
+const state = {
+  activities: load(LS_ACTIVITIES, []),
+  settings: load(LS_SETTINGS, { hrMax: null, lthr: null }),
+  start: load(LS_START, null),
+  sport: 'course',
+  model: null,
+  loops: [],
+  map: null,
+  startMarker: null,
+  loopLayers: [],
+};
+
+function load(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? JSON.parse(v) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function save(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* stockage indisponible */
+  }
+}
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function setStatus(msg, isError = false) {
+  const el = $('status');
+  el.textContent = msg;
+  el.classList.toggle('error', isError);
+}
+
+function fmtDuration(minutes) {
+  const m = Math.round(minutes);
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  if (h === 0) return rest + ' min';
+  return h + ' h ' + String(rest).padStart(2, '0');
+}
+
+function fmtDate(ts) {
+  if (!ts) return '—';
+  return new Date(ts).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+function fmtKm(km) {
+  return km.toFixed(1).replace('.', ',') + ' km';
+}
+
+function initMap() {
+  const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxZoom: 19,
+  });
+  const topo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+    attribution: '© <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
+    maxZoom: 17,
+  });
+  state.map = L.map('map', { layers: [osm] });
+  L.control.layers({ Plan: osm, Relief: topo }).addTo(state.map);
+  if (state.start) state.map.setView([state.start.lat, state.start.lon], 13);
+  else state.map.setView([46.5, 2.5], 6);
+  state.map.on('click', (e) => setStart(e.latlng.lat, e.latlng.lng));
+  if (state.start) placeStartMarker();
+  updateStartLabel();
+}
+
+function placeStartMarker() {
+  if (state.startMarker) state.startMarker.remove();
+  state.startMarker = L.marker([state.start.lat, state.start.lon], { draggable: true })
+    .addTo(state.map)
+    .on('dragend', (e) => {
+      const ll = e.target.getLatLng();
+      setStart(ll.lat, ll.lng);
+    });
+}
+
+function updateStartLabel() {
+  $('start-label').textContent = state.start
+    ? `Départ : ${state.start.lat.toFixed(5)}, ${state.start.lon.toFixed(5)} (cliquez ailleurs ou déplacez le marqueur pour changer)`
+    : 'Cliquez sur la carte pour placer le départ.';
+}
+
+function setStart(lat, lon) {
+  state.start = { lat, lon };
+  save(LS_START, state.start);
+  placeStartMarker();
+  updateStartLabel();
+  clearLoops();
+}
+
+function clearLoops() {
+  state.loops = [];
+  state.loopLayers.forEach((l) => l.remove());
+  state.loopLayers = [];
+  $('results-card').hidden = true;
+  $('results').innerHTML = '';
+}
+
+function refit() {
+  state.model = fitModel(state.activities, state.sport, state.settings);
+  renderModelSummary();
+  $('input-effort').disabled = !state.model.hrNormalized;
+}
+
+function renderModelSummary() {
+  const m = state.model;
+  const el = $('model-summary');
+  const sportLabel = (SPORTS[state.sport] || SPORTS.autre).label;
+  el.classList.toggle('naismith', m.source === 'naismith');
+  const flatSpeed = m.a > 0 ? (1 / m.a).toFixed(1).replace('.', ',') : '—';
+  const climbCost = m.b > 0 ? (m.b * 6).toFixed(0) : '—';
+  const lines = [];
+  lines.push(`<strong>Modèle « ${sportLabel} »</strong> : ` +
+    (m.source === 'regression'
+      ? `régression sur ${m.n} activité(s)${m.hrNormalized ? ' (durées normalisées FC)' : ''}.`
+      : `Naismith par défaut (importuez ≥ 2 activités de ce sport pour calibrer).`));
+  lines.push(`<div class="formula">temps (h) = ${m.a.toFixed(3)} × dist(km) + ${m.b.toFixed(3)} × D+(km)</div>`);
+  lines.push('<ul>');
+  lines.push(`<li>Allure à plat ≈ <strong>${flatSpeed} km/h</strong> ; coût du D+ ≈ <strong>${climbCost} min / 100 m</strong></li>`);
+  if (m.r2 !== null) lines.push(`<li>R² = ${m.r2.toFixed(2)}</li>`);
+  if (m.r2 !== null && m.r2 < 0.5) {
+    lines.push('<li><span class="badge warn">modèle peu fiable</span> R² faible : activités trop disparates, importez des sorties plus comparables.</li>');
+  }
+  if (m.hrNormalized) {
+    lines.push(`<li>FC seuil utilisée : <strong>${m.lthr} bpm</strong> (intensité de référence 0,80)</li>`);
+  } else {
+    lines.push('<li>Pas assez d\'activités avec FC : curseur d\'effort désactivé.</li>');
+  }
+  if (m.source === 'regression' && m.n < 3) {
+    lines.push('<li><span class="badge warn">échantillon faible</span> prédictions fragiles, importez d\'autres sorties.</li>');
+  }
+  if (m.excludedIds.length) {
+    lines.push(`<li><span class="badge warn">${m.excludedIds.length} activité(s) exclue(s)</span> (temps atypiques par rapport au modèle)</li>`);
+  }
+  lines.push('</ul>');
+  el.innerHTML = lines.join('');
+}
+
+function renderActivities() {
+  const el = $('activities');
+  if (!state.activities.length) {
+    el.innerHTML = '<p class="muted small">Aucune activité importée pour le moment.</p>';
+    return;
+  }
+  const m = state.model;
+  const rows = state.activities
+    .slice()
+    .sort((a, b) => (b.date || 0) - (a.date || 0))
+    .map((a) => {
+      const excluded = m && m.excludedIds.includes(a.id);
+      const usable = m && m.usableIds.includes(a.id);
+      const sportOptions = Object.entries(SPORTS)
+        .map(([k, s]) => `<option value="${k}"${a.sport === k ? ' selected' : ''}>${s.label}</option>`)
+        .join('');
+      return `<tr data-id="${a.id}">
+        <td>${a.name || a.fileName || '—'}<br><span class="muted small">${fmtDate(a.date)} · ${a.source}</span></td>
+        <td><select class="sport-select">${sportOptions}</select></td>
+        <td>${fmtKm(a.distanceKm)}<br><span class="muted small">D+ ${a.ascentM} m</span></td>
+        <td>${fmtDuration(a.durationSec / 60)}</td>
+        <td>${a.avgHr ? a.avgHr + ' / ' + (a.maxHr || '?') : '—'}</td>
+        <td>${excluded ? '<span class="badge warn">exclue</span>' : usable ? '<span class="badge ok">utilisée</span>' : ''}
+          <button class="del-btn" type="button" title="Supprimer">✕</button></td>
+      </tr>`;
+    })
+    .join('');
+  el.innerHTML = `<table class="activities">
+    <thead><tr><th>Activité</th><th>Sport</th><th>Dist / D+</th><th>Durée</th><th>FC moy/max</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+  el.querySelectorAll('tr[data-id]').forEach((tr) => {
+    const id = tr.getAttribute('data-id');
+    tr.querySelector('.sport-select').addEventListener('change', (e) => {
+      const a = state.activities.find((x) => x.id === id);
+      if (a) {
+        a.sport = e.target.value;
+        save(LS_ACTIVITIES, state.activities);
+        refit();
+        renderActivities();
+      }
+    });
+    tr.querySelector('.del-btn').addEventListener('click', () => {
+      state.activities = state.activities.filter((x) => x.id !== id);
+      save(LS_ACTIVITIES, state.activities);
+      refit();
+      renderActivities();
+    });
+  });
+}
+
+async function onFiles(fileList) {
+  const files = Array.from(fileList);
+  if (!files.length) return;
+  let ok = 0;
+  for (const file of files) {
+    try {
+      setStatus(`Lecture de ${file.name}…`);
+      const buffer = await file.arrayBuffer();
+      const isFit = sniffFit(buffer);
+      const parsed = isFit ? parseFit(buffer) : parseGpx(new TextDecoder().decode(buffer));
+      const stats = computeActivityStats(parsed, isFit ? 'fit' : 'gpx');
+      state.activities.push({
+        id: Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+        fileName: file.name,
+        ...stats,
+      });
+      ok++;
+    } catch (e) {
+      setStatus(`Erreur sur ${file.name} : ${e.message}`, true);
+    }
+  }
+  save(LS_ACTIVITIES, state.activities);
+  refit();
+  renderActivities();
+  if (ok) setStatus(`${ok} activité(s) importée(s). Le modèle « ${(SPORTS[state.sport] || SPORTS.autre).label} » a été recalculé.`);
+}
+
+function sniffFit(buffer) {
+  if (buffer.byteLength < 12) return false;
+  const view = new DataView(buffer);
+  return (
+    String.fromCharCode(view.getUint8(8), view.getUint8(9), view.getUint8(10), view.getUint8(11)) === '.FIT'
+  );
+}
+
+function renderLoops() {
+  const card = $('results-card');
+  const el = $('results');
+  if (!state.loops.length) {
+    card.hidden = true;
+    return;
+  }
+  const m = state.model;
+  const effortIF = parseFloat($('input-effort').value);
+  el.innerHTML = state.loops
+    .map((loop, i) => {
+      const color = LOOP_COLORS[i % LOOP_COLORS.length];
+      const hr = m.hrNormalized ? Math.round(effortIF * m.lthr) + ' bpm estimés' : null;
+      return `<div class="loop" style="border-left-color:${color}" data-idx="${i}">
+        <div class="loop-head">
+          <strong>Boucle ${i + 1}</strong>
+          <span class="badge ${loop.inTolerance ? 'ok' : 'warn'}">${loop.inTolerance ? 'dans la cible' : 'proche de la cible'}</span>
+        </div>
+        <div class="loop-stats">
+          ${fmtKm(loop.distanceKm)} · D+ ${loop.ascentM} m · <strong>${fmtDuration(loop.minutes)}</strong>
+          ${hr ? ' · FC ' + hr : ''}<br>
+          <span class="muted small">${Math.round(loop.trailRatio * 100)} % de sentier</span>
+        </div>
+        <div class="loop-actions">
+          <button class="view-btn" type="button">Voir sur la carte</button>
+          <button class="gpx-btn" type="button">Exporter GPX</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+  card.hidden = false;
+  el.querySelectorAll('.loop').forEach((div) => {
+    const idx = parseInt(div.getAttribute('data-idx'), 10);
+    div.querySelector('.view-btn').addEventListener('click', () => {
+      const layer = state.loopLayers[idx];
+      if (layer) state.map.fitBounds(layer.getBounds(), { padding: [30, 30] });
+    });
+    div.querySelector('.gpx-btn').addEventListener('click', () => {
+      const loop = state.loops[idx];
+      const name = `Boucle ${idx + 1} - ${fmtKm(loop.distanceKm)} - D+ ${loop.ascentM}m`;
+      download(name.replace(/[^\w\-]+/g, '_') + '.gpx', loopToGpx(loop, name));
+    });
+  });
+}
+
+function drawLoops() {
+  state.loopLayers.forEach((l) => l.remove());
+  state.loopLayers = state.loops.map((loop, i) =>
+    L.polyline(loop.coords, { color: LOOP_COLORS[i % LOOP_COLORS.length], weight: 4, opacity: 0.85 }).addTo(state.map)
+  );
+  if (state.loopLayers.length) {
+    const group = L.featureGroup(state.loopLayers);
+    state.map.fitBounds(group.getBounds(), { padding: [30, 30] });
+  }
+}
+
+function download(filename, text) {
+  const blob = new Blob([text], { type: 'application/gpx+xml' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(a.href);
+}
+
+async function onGenerate() {
+  const btn = $('btn-generate');
+  if (!state.start) {
+    setStatus("Placez d'abord un point de départ sur la carte.", true);
+    return;
+  }
+  const targetMinutes = clamp(parseInt($('input-duration').value, 10) || 60, 10, 600);
+  const tolerance = clamp((parseInt($('input-tolerance').value, 10) || 15) / 100, 0.05, 0.5);
+  const effortIF = parseFloat($('input-effort').value);
+  const includeRoads = $('input-roads').checked;
+  const model = state.model;
+  btn.disabled = true;
+  try {
+    const ascentRatio = medianAscentRatio(state.activities.filter((a) => a.sport === state.sport));
+    const dExp = expectedDistanceKm(model, targetMinutes / 60, model.hrNormalized ? effortIF : null, ascentRatio);
+    const radius = clamp((dExp * 1000) / 2.2, 800, 8000);
+    setStatus(`Recherche des chemins dans un rayon de ${(radius / 1000).toFixed(1)} km (Overpass)…`);
+    await sleep(30);
+    const ways = await fetchTrailWays(state.start.lat, state.start.lon, radius, includeRoads);
+    const graph = buildGraph(ways);
+    const nearest = nearestNode(graph, state.start.lat, state.start.lon);
+    if (!nearest || nearest.distance > 800) {
+      throw new Error('Aucun chemin dans un rayon de 800 m autour de ce point. Changez de départ ou augmentez la durée cible.');
+    }
+    setStatus(`Altitude : ${graph.nodes.length} points à échantillonner (SRTM, mis en cache ensuite)…`);
+    await sleep(30);
+    const cache = makeCache(localStorage);
+    const elevations = await sampleElevations(graph.nodes, {
+      cache,
+      onProgress: (done, total) => setStatus(`Altitude : ${done}/${total} points…`),
+    });
+    assignElevations(graph, elevations);
+    interpolateElevations(graph, ways);
+    setStatus('Calcul des boucles…');
+    await sleep(30);
+    const loops = generateLoops({
+      graph,
+      startId: nearest.node.id,
+      model,
+      targetMinutes,
+      tolerance,
+      effortIF: model.hrNormalized ? effortIF : null,
+      ascentRatio,
+    });
+    state.loops = loops;
+    renderLoops();
+    drawLoops();
+    if (!loops.length) {
+      setStatus('Aucune boucle trouvée. Essayez une autre durée, un autre effort ou un autre point de départ.', true);
+    } else {
+      setStatus(`${loops.length} boucle(s) suggérée(s).`);
+    }
+  } catch (e) {
+    setStatus(e.message || String(e), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function bindEvents() {
+  $('btn-generate').addEventListener('click', onGenerate);
+  $('btn-geoloc').addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      setStatus('Géolocalisation non disponible sur ce navigateur.', true);
+      return;
+    }
+    setStatus('Recherche de votre position…');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setStart(pos.coords.latitude, pos.coords.longitude);
+        state.map.setView([state.start.lat, state.start.lon], 14);
+        setStatus('');
+      },
+      (err) => setStatus('Géolocalisation refusée : ' + err.message, true),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
+  $('input-sport').addEventListener('change', (e) => {
+    state.sport = e.target.value;
+    refit();
+    renderActivities();
+    clearLoops();
+  });
+  $('input-files').addEventListener('change', (e) => {
+    onFiles(e.target.files);
+    e.target.value = '';
+  });
+  const drop = $('file-drop');
+  drop.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    drop.classList.add('dragover');
+  });
+  drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('dragover');
+    onFiles(e.dataTransfer.files);
+  });
+  $('btn-clear').addEventListener('click', () => {
+    if (!state.activities.length) return;
+    if (confirm('Supprimer toutes les activités importées et les réglages FC ?')) {
+      state.activities = [];
+      state.settings = { hrMax: null, lthr: null };
+      save(LS_ACTIVITIES, state.activities);
+      save(LS_SETTINGS, state.settings);
+      $('input-hrmax').value = '';
+      $('input-lthr').value = '';
+      refit();
+      renderActivities();
+      setStatus('Activités effacées.');
+    }
+  });
+  $('input-hrmax').addEventListener('change', (e) => {
+    state.settings.hrMax = e.target.value ? parseInt(e.target.value, 10) : null;
+    save(LS_SETTINGS, state.settings);
+    refit();
+    renderActivities();
+  });
+  $('input-lthr').addEventListener('change', (e) => {
+    state.settings.lthr = e.target.value ? parseInt(e.target.value, 10) : null;
+    save(LS_SETTINGS, state.settings);
+    refit();
+    renderActivities();
+  });
+}
+
+function init() {
+  initMap();
+  bindEvents();
+  if (state.settings.hrMax) $('input-hrmax').value = state.settings.hrMax;
+  if (state.settings.lthr) $('input-lthr').value = state.settings.lthr;
+  refit();
+  renderActivities();
+}
+
+init();

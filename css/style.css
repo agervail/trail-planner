@@ -1,0 +1,161 @@
+:root {
+  --bg: #f4f6f8;
+  --card: #ffffff;
+  --ink: #1f2933;
+  --muted: #6b7280;
+  --accent: #2f855a;
+  --accent-dark: #276749;
+  --danger: #c53030;
+  --border: #e2e8f0;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+header {
+  background: var(--accent-dark);
+  color: #fff;
+  padding: 14px 20px;
+}
+
+header h1 { margin: 0; font-size: 22px; }
+header .subtitle { margin: 4px 0 0; font-size: 13px; opacity: 0.85; }
+
+main { display: flex; height: calc(100vh - 76px); }
+
+#panel {
+  width: 400px;
+  min-width: 340px;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#map { flex: 1; min-height: 300px; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.card h2 { margin: 0 0 10px; font-size: 16px; }
+
+label { display: block; font-size: 13px; margin: 8px 0; }
+label select, label input[type="number"] {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 14px;
+  background: #fff;
+}
+label.checkbox { display: flex; align-items: center; gap: 8px; }
+label.checkbox input { width: auto; }
+.row { display: flex; gap: 10px; }
+.row label { flex: 1; }
+
+button {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 14px;
+  cursor: pointer;
+}
+button:hover { background: #f0f4f8; }
+button.primary {
+  width: 100%;
+  margin-top: 10px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+button.primary:hover { background: var(--accent-dark); }
+button.primary:disabled { opacity: 0.6; cursor: wait; }
+button.danger { color: var(--danger); border-color: var(--danger); margin-top: 10px; }
+
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.status { font-size: 13px; margin: 10px 0 0; min-height: 1em; }
+.status.error { color: var(--danger); }
+
+.file-drop {
+  display: block;
+  border: 2px dashed var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  text-align: center;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+.file-drop.dragover { border-color: var(--accent); color: var(--accent); }
+
+table.activities { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
+table.activities th, table.activities td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+table.activities select { font-size: 12px; padding: 2px 4px; max-width: 110px; }
+table.activities button { padding: 2px 6px; font-size: 12px; }
+
+.badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  background: #edf2f7;
+  color: var(--muted);
+}
+.badge.warn { background: #fefcbf; color: #975a16; }
+.badge.ok { background: #c6f6d5; color: #276749; }
+
+#model-summary {
+  margin-top: 12px;
+  padding: 10px;
+  background: #f0fff4;
+  border: 1px solid #c6f6d5;
+  border-radius: 6px;
+  font-size: 13px;
+}
+#model-summary.naismith { background: #fffaf0; border-color: #feebc8; }
+#model-summary .formula { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+#model-summary ul { margin: 6px 0 0; padding-left: 18px; }
+
+.settings { margin-top: 10px; font-size: 13px; }
+.settings summary { cursor: pointer; color: var(--muted); }
+
+.loop {
+  border: 1px solid var(--border);
+  border-left: 5px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+.loop .loop-head { display: flex; justify-content: space-between; align-items: center; }
+.loop .loop-stats { font-size: 13px; margin: 6px 0; }
+.loop .loop-actions { display: flex; gap: 8px; }
+.loop .loop-actions button { font-size: 12px; padding: 4px 10px; }
+
+code { background: #edf2f7; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+
+@media (max-width: 800px) {
+  main { flex-direction: column; height: auto; }
+  #panel { width: 100%; min-width: 0; order: 2; }
+  #map { height: 55vh; order: 1; }
+}

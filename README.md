@@ -1,0 +1,103 @@
+# Trail Planner
+
+Générateur de **boucles de sortie** (trail, rando, VTT) au départ d'un point GPS, pour une **durée cible**, calibré sur **vos propres traces GPX / FIT** (distance, dénivelé, fréquence cardiaque).
+
+Site **100 % statique** (HTML + modules ES JavaScript, Leaflet via CDN) : aucun build, aucun serveur, déployable tel quel sur **GitHub Pages**. Vos traces sont traitées **localement dans votre navigateur** (`localStorage`) — rien n'est envoyé à un serveur tiers hors APIs publiques de cartographie/altitude.
+
+## Fonctionnalités
+
+- **Calibration personnelle** : importez vos fichiers `.gpx` ou `.fit` (glisser-déposer). Pour chaque activité : distance, D+, temps en mouvement, FC moyenne/max. Détection automatique du sport (course / rando / VTT), modifiable à la main.
+- **Modèle d'estimation intelligent** :
+  - régression linéaire `temps = a × distance + b × D+` (moindres carrés sous contrainte de positivité) ;
+  - **normalisation par la fréquence cardiaque** : chaque activité est ramenée à une intensité d'endurance de référence (IF = FC moy / FC seuil, référence 0,80) avant la régression — le curseur d'effort (tranquille / endurance / soutenu) ajuste ensuite la durée prédite et estime la FC moyenne attendue ;
+  - **détection de valeurs aberrantes** robuste (médiane/MAD, deux passes) ;
+  - repli sur une règle de **Naismith** par sport tant que vous n'avez pas importé au moins 2 activités du sport choisi.
+- **Génération de boucles** : graphe des chemins OpenStreetMap autour du point de départ (API Overpass), altitudes SRTM 30 m (OpenTopoData, mises en cache), puis recherche randomisée de boucles (marche aléatoire sortante + retour par Dijkstra pénalisant le chemin aller) ; 3-4 suggestions diverses, notées par adéquation à la durée cible, part de sentier et dénivelé.
+- **Visualisation carte** (fond OSM ou relief OpenTopoMap) et **export GPX** de chaque boucle.
+
+## Mise en ligne (GitHub Pages)
+
+1. Poussez le dépôt sur `main` : le workflow `.github/workflows/pages.yml` déploie automatiquement le site.
+2. Dans **Settings → Pages**, choisissez **Source : GitHub Actions** (une seule fois).
+3. L'URL est fournie dans l'onglet **Actions** du déploiement (format `https://<user>.github.io/trail-planner/`).
+
+En local, n'importe quel serveur statique suffit :
+
+```bash
+python3 -m http.server 8000
+# puis ouvrir http://localhost:8000
+```
+
+## Utilisation
+
+1. **Calibration** : importez vos traces GPX/FIT dans la section « Calibration ». Le modèle se recalcule automatiquement ; vérifiez le sport détecté de chaque activité (une sortie VTT ne doit pas calibrer un modèle de course à pied).
+2. **Point de départ** : cliquez sur la carte (ou « Ma position »).
+3. **Sortie souhaitée** : sport, durée cible, tolérance, effort, petites routes autorisées ou non.
+4. **Générer des boucles** : patientez pendant le téléchargement des chemins puis des altitudes (la première génération est la plus longue ; les altitudes sont ensuite en cache). Cliquez sur « Voir sur la carte » ou « Exporter GPX ».
+
+Réglages FC : FC max et FC seuil (LTHR) sont estimés automatiquement (LTHR = 87 % de la FC max observée) et modifiables dans « Réglages fréquence cardiaque ».
+
+## Le modèle en détail
+
+- **Statistiques d'activité** : distance device si disponible (`gpxdata:distance`, champ FIT `distance`), sinon somme GPS ; D+ par algorithme à hystérésis (seuil 4 m) sur le profil altimétrique ; temps en mouvement = segments à vitesse ≥ 0,3 m/s (gaps plafonnés à 30 s) ; FC moyenne pondérée par le temps.
+- **Régression** : `temps(h) = a × dist(km) + b × D+(km)`, coefficients ≥ 0 (NNLS à 2 variables, micro-ridge contre la singularité). Interprétation : `1/a` = allure à plat en km/h, `b × 6` = minutes par 100 m de D+.
+- **Normalisation FC** (si ≥ 2 activités avec FC) : `temps_norm = temps × (IF / 0,80)` avec `IF = FC_moy / LTHR` borné à [0,50 ; 1,15]. Prédiction à l'effort `E` : `temps = temps_norm × 0,80 / E`. FC estimée affichée = `E × LTHR`.
+- **Presets Naismith** (repli) : rando 5 km/h + 600 m D+/h ; course 10 km/h + 100 m D+/6 min ; VTT 15 km/h + 100 m D+/6 min.
+- **Avertissements affichés** : échantillon < 3 activités, R² < 0,5, activités exclues (outliers).
+
+## Génération des boucles
+
+1. Distance cible déduite du modèle (inversion de la formule avec le ratio D+/distance médian de vos activités) ; rayon de recherche Overpass = distance / 2,2 (800 m – 8 km).
+2. Graphe : les ways OSM (`path`, `footway`, `track`, `trail`, `steps`, `pedestrian`, + petites routes en option) ; nœuds dédupliqués par coordonnée (~1 m) ; coût des routes pénalisé pour favoriser les sentiers.
+3. Altitudes : OpenTopoData SRTM 30 m, 100 points/requête, ~1 requête/s, cache `localStorage` (clé = coordonnée arrondie à 4 décimales) ; interpolation le long des ways pour combler les trous.
+4. 80 itérations : marche aléatoire sortante (préférence directionnelle et sentiers) jusqu'à 35-55 % de la distance cible, puis Dijkstra de retour au départ avec pénalité ×5 sur les arêtes de l'aller → boucle. Filtrage distance/durée, déduplication par recouvrement d'arêtes, top 4 par score.
+
+## Sources de données et quotas
+
+| Service | Usage | Limites publiques |
+|---|---|---|
+| Overpass API (`overpass-api.de`, repli `overpass.kumi.systems`) | chemins OSM | partageable, timeouts possibles |
+| OpenTopoData (SRTM 30 m) | altitudes | 100 positions/requête, 1 requête/s, 1000 requêtes/jour |
+| Tuiles OpenStreetMap / OpenTopoMap | fond de carte | usage modéré |
+
+Le cache d'altitudes dans le navigateur réduit fortement les appels lors des générations suivantes dans la même zone.
+
+## Confidentialité
+
+- Activités, réglages et cache d'altitudes : `localStorage` de votre navigateur uniquement.
+- Les requêtes Overpass/OpenTopoData ne contiennent que des coordonnées de zone, jamais vos traces.
+- **Ne committez pas vos traces GPX/FIT dans ce dépôt** (elles révèlent votre domicile et vos données de santé), surtout si le dépôt est public.
+
+## Développement
+
+Aucune dépendance, aucun build : les modules ES de `js/` sont chargés directement par le navigateur et par Node.
+
+```
+index.html            interface
+css/style.css         styles
+js/geo.js             haversine, cap, RNG déterministe
+js/profile.js         D+ (hystérésis), temps en mouvement, moyennes pondérées
+js/gpx.js             parseur GPX (trkpt/rtept, extensions hr/distance tout namespace)
+js/fit.js             parseur FIT binaire (records, sessions, timestamps compressés, champs développeur)
+js/activity.js        statistiques d'activité, détection du sport, presets Naismith
+js/model.js           régression NNLS, normalisation FC, outliers MAD, prédiction
+js/graph.js           graphe, Dijkstra (tas binaire), nœud le plus proche
+js/overpass.js        requête et récupération des ways OSM
+js/elevation.js       échantillonnage SRTM batché + cache, interpolation
+js/loops.js           génération de boucles, export GPX
+js/app.js             interface et carte Leaflet
+tests/                suite Node (parseurs, modèle, graphe, boucles, APIs simulées)
+```
+
+Tests :
+
+```bash
+npm test        # ou : node tests/run-tests.js
+```
+
+## Limites connues
+
+- Le graphe OSM ne connecte que les ways partageant un nœud exact : les croisements sans nœud commun ne sont pas empruntables.
+- Le D+ des boucles vient du SRTM 30 m (moins précis qu'un altimètre barométrique) : prévoyez une marge.
+- Avec 2 activités seulement, la régression est exacte par construction mais fragile : importez 4-5 sorties variées par sport.
+- Les durées estimées sont des indications ; les quotas des APIs publiques peuvent limiter les générations dans une même journée.
