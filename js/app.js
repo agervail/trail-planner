@@ -352,12 +352,13 @@ async function onGenerate() {
     if (!nearest || nearest.distance > 800) {
       throw new Error('Aucun chemin dans un rayon de 800 m autour de ce point. Changez de départ ou augmentez la durée cible.');
     }
-    setStatus(`Altitude : ${graph.nodes.length} points à échantillonner (SRTM, mis en cache ensuite)…`);
+    setStatus(`Altitude : ${graph.nodes.length} points à échantillonner (mis en cache ensuite)…`);
     await sleep(30);
     const cache = makeCache(localStorage);
     const elevations = await sampleElevations(graph.nodes, {
       cache,
       onProgress: (done, total) => setStatus(`Altitude : ${done}/${total} points…`),
+      onStatus: (msg) => setStatus(msg),
     });
     assignElevations(graph, elevations);
     interpolateElevations(graph, ways);

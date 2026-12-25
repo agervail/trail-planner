@@ -49,7 +49,7 @@ Réglages FC : FC max et FC seuil (LTHR) sont estimés automatiquement (LTHR = 8
 
 1. Distance cible déduite du modèle (inversion de la formule avec le ratio D+/distance médian de vos activités) ; rayon de recherche Overpass = distance / 2,2 (800 m – 8 km).
 2. Graphe : les ways OSM (`path`, `footway`, `track`, `trail`, `steps`, `pedestrian`, + petites routes en option) ; nœuds dédupliqués par coordonnée (~1 m) ; coût des routes pénalisé pour favoriser les sentiers.
-3. Altitudes : OpenTopoData SRTM 30 m, 100 points/requête, ~1 requête/s, cache `localStorage` (clé = coordonnée arrondie à 4 décimales) ; interpolation le long des ways pour combler les trous.
+3. Altitudes : Open-Meteo (Copernicus DEM 90 m), secours open-elevation — les deux autorisent les appels navigateur (CORS), contrairement à OpenTopoData initialement choisi puis abandonné pour cette raison ; 100 points/requête, cache `localStorage` (clé = coordonnée arrondie à 4 décimales, préfixe `tp_ele_v2_`) ; interpolation le long des ways pour combler les trous.
 4. 80 itérations : marche aléatoire sortante (préférence directionnelle et sentiers) jusqu'à 35-55 % de la distance cible, puis Dijkstra de retour au départ avec pénalité ×5 sur les arêtes de l'aller → boucle. Filtrage distance/durée, déduplication par recouvrement d'arêtes, top 4 par score.
 
 ## Sources de données et quotas
@@ -57,7 +57,7 @@ Réglages FC : FC max et FC seuil (LTHR) sont estimés automatiquement (LTHR = 8
 | Service | Usage | Limites publiques |
 |---|---|---|
 | Overpass API (5 instances : `overpass-api.de`, `kumi.systems`, `private.coffee`, `z` et `lz4.overpass-api.de`) | chemins OSM | retries temporisés sur 429/502/503/504, timeout client 35 s, repli sans petites routes puis zone réduite (−40 %), messages d'erreur explicites |
-| OpenTopoData (SRTM 30 m) | altitudes | 100 positions/requête, 1 requête/s, 1000 requêtes/jour |
+| Open-Meteo Elevation (Copernicus DEM 90 m), secours `open-elevation.com` | altitudes | gratuit sans clé, CORS navigateur vérifié, 100 positions/requête ; repli automatique entre fournisseurs, retries temporisés, cache local |
 | Tuiles OpenStreetMap / OpenTopoMap | fond de carte | usage modéré |
 
 Le cache d'altitudes dans le navigateur réduit fortement les appels lors des générations suivantes dans la même zone.
@@ -83,7 +83,7 @@ js/activity.js        statistiques d'activité, détection du sport, presets Nai
 js/model.js           régression NNLS, normalisation FC, outliers MAD, prédiction
 js/graph.js           graphe, Dijkstra (tas binaire), nœud le plus proche
 js/overpass.js        requête et récupération des ways OSM
-js/elevation.js       échantillonnage SRTM batché + cache, interpolation
+js/elevation.js       échantillonnage altitude multi-fournisseurs + cache, interpolation
 js/loops.js           génération de boucles, export GPX
 js/app.js             interface et carte Leaflet
 tests/                suite Node (parseurs, modèle, graphe, boucles, APIs simulées)
@@ -98,6 +98,6 @@ npm test        # ou : node tests/run-tests.js
 ## Limites connues
 
 - Le graphe OSM ne connecte que les ways partageant un nœud exact : les croisements sans nœud commun ne sont pas empruntables.
-- Le D+ des boucles vient du SRTM 30 m (moins précis qu'un altimètre barométrique) : prévoyez une marge.
+- Le D+ des boucles vient d'un modèle numérique de terrain 90 m (Copernicus DEM via Open-Meteo), moins précis qu'un altimètre barométrique ou que le SRTM 30 m : les petits dénivelés sont lissés et le D+ peut être sous-estimé. Comparez les premières estimations à vos ressentis et ajustez si besoin.
 - Avec 2 activités seulement, la régression est exacte par construction mais fragile : importez 4-5 sorties variées par sport.
 - Les durées estimées sont des indications ; les quotas des APIs publiques peuvent limiter les générations dans une même journée.

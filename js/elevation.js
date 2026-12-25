@@ -1,10 +1,42 @@
 import { nodeKey } from './geo.js';
 
-const CACHE_PREFIX = 'tp_ele_v1_';
-const API_URL = 'https://api.opentopodata.org/v1/srtm30m?locations=';
+const CACHE_PREFIX = 'tp_ele_v2_';
+const REQUEST_TIMEOUT_MS = 30000;
+
+const PROVIDERS = [
+  {
+    name: 'Open-Meteo',
+    batchSize: 100,
+    buildUrl: (pts) =>
+      'https://api.open-meteo.com/v1/elevation?latitude=' +
+      pts.map((p) => p.lat.toFixed(4)).join(',') +
+      '&longitude=' +
+      pts.map((p) => p.lon.toFixed(4)).join(','),
+    parse: (data) => (Array.isArray(data.elevation) ? data.elevation : null),
+  },
+  {
+    name: 'open-elevation',
+    batchSize: 100,
+    buildUrl: (pts) =>
+      'https://api.open-elevation.com/api/v1/lookup?locations=' +
+      pts.map((p) => p.lat.toFixed(4) + ',' + p.lon.toFixed(4)).join('|'),
+    parse: (data) =>
+      Array.isArray(data.results) ? data.results.map((r) => (r ? r.elevation : null)) : null,
+  },
+];
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+async function fetchWithTimeout(fetchFn, url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function makeCache(storage) {
@@ -31,10 +63,12 @@ export async function sampleElevations(points, options = {}) {
   const {
     cache = null,
     fetchFn = fetch,
-    batchSize = 100,
-    delayMs = 1100,
+    delayMs = 400,
     onProgress = null,
+    onStatus = null,
     maxRetries = 2,
+    requestTimeoutMs = REQUEST_TIMEOUT_MS,
+    sleepFn = sleep,
   } = options;
   const results = new Array(points.length).fill(null);
   const missing = [];
@@ -45,37 +79,60 @@ export async function sampleElevations(points, options = {}) {
     else missing.push(i);
   });
   const total = missing.length;
+  const batchSize = PROVIDERS[0].batchSize;
   let done = 0;
+
   for (let b = 0; b < missing.length; b += batchSize) {
     const batch = missing.slice(b, b + batchSize);
-    const locations = batch.map((i) => nodeKey(points[i].lat, points[i].lon, 4)).join('|');
-    let data = null;
-    for (let attempt = 0; attempt <= maxRetries && !data; attempt++) {
-      try {
-        const res = await fetchFn(API_URL + locations);
-        if (res.status === 429) {
-          await sleep(delayMs * 2);
-          continue;
+    const batchPts = batch.map((i) => points[i]);
+    let batchResult = null;
+    let lastError = null;
+
+    for (let attempt = 0; attempt <= maxRetries && !batchResult; attempt++) {
+      for (const provider of PROVIDERS) {
+        try {
+          const res = await fetchWithTimeout(fetchFn, provider.buildUrl(batchPts), requestTimeoutMs);
+          if (res.status === 429 || !res.ok) {
+            lastError = new Error(provider.name + ' HTTP ' + res.status);
+            continue;
+          }
+          const elevations = provider.parse(await res.json());
+          if (!elevations || elevations.length !== batchPts.length) {
+            lastError = new Error(provider.name + ' : réponse invalide');
+            continue;
+          }
+          batchResult = { elevations, provider: provider.name };
+          break;
+        } catch (e) {
+          lastError = e && e.name === 'AbortError' ? new Error('délai dépassé') : e;
         }
-        if (!res.ok) throw new Error('OpenTopoData HTTP ' + res.status);
-        data = await res.json();
-      } catch (e) {
-        if (attempt === maxRetries) throw e;
-        await sleep(delayMs);
+      }
+      if (!batchResult && attempt < maxRetries) {
+        if (onStatus) onStatus('Altitude : services occupés, nouvelle tentative…');
+        await sleepFn(delayMs * 2 * (attempt + 1));
       }
     }
-    if (data && Array.isArray(data.results)) {
-      data.results.forEach((r, j) => {
-        const idx = batch[j];
-        if (r && r.elevation != null && isFinite(r.elevation)) {
-          results[idx] = r.elevation;
-          if (cache) cache.set(nodeKey(points[idx].lat, points[idx].lon, 4), r.elevation);
-        }
-      });
+
+    if (!batchResult) {
+      throw new Error(
+        `Service d'altitude injoignable (${lastError ? lastError.message : 'erreur inconnue'}). ` +
+          'Réessayez dans un instant ; vos activités et réglages sont conservés.'
+      );
     }
+
+    batchResult.elevations.forEach((ele, j) => {
+      const idx = batch[j];
+      if (ele != null && isFinite(ele)) {
+        results[idx] = ele;
+        if (cache) cache.set(nodeKey(points[idx].lat, points[idx].lon, 4), ele);
+      }
+    });
     done += batch.length;
     if (onProgress) onProgress(done, total);
-    if (b + batchSize < missing.length) await sleep(delayMs);
+    if (onStatus && batchResult.provider !== PROVIDERS[0].name) {
+      onStatus(`Altitude via ${batchResult.provider} (secours)…`);
+    }
+    if (b + batchSize < missing.length) await sleepFn(delayMs);
   }
   return results;
 }

@@ -523,18 +523,15 @@ function fakeStorage() {
   };
 }
 
-await testAsync('sampleElevations : batching, cache, progression', async () => {
+await testAsync('sampleElevations : batching Open-Meteo, cache, progression', async () => {
   const points = [];
   for (let i = 0; i < 150; i++) points.push({ lat: 45 + i * 0.0001, lon: 6 });
   let calls = 0;
   const fetchFn = async (url) => {
     calls++;
-    const locations = url.split('locations=')[1].split('|');
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({ results: locations.map(() => ({ elevation: 500 })) }),
-    };
+    assert.ok(url.includes('api.open-meteo.com'), 'fournisseur primaire utilisé');
+    const lats = url.split('latitude=')[1].split('&')[0].split(',');
+    return { ok: true, status: 200, json: async () => ({ elevation: lats.map(() => 500) }) };
   };
   const storage = fakeStorage();
   const cache = makeCache(storage);
@@ -542,16 +539,82 @@ await testAsync('sampleElevations : batching, cache, progression', async () => {
   const results = await sampleElevations(points, {
     cache,
     fetchFn,
-    batchSize: 100,
     delayMs: 0,
+    sleepFn: async () => {},
     onProgress: (d, t) => progress.push([d, t]),
   });
   assert.equal(calls, 2);
   assert.ok(results.every((r) => r === 500));
   assert.deepEqual(progress, [[100, 150], [150, 150]]);
-  const again = await sampleElevations(points, { cache, fetchFn, batchSize: 100, delayMs: 0 });
+  const again = await sampleElevations(points, { cache, fetchFn, delayMs: 0, sleepFn: async () => {} });
   assert.equal(calls, 2, 'le cache évite tout nouvel appel');
   assert.ok(again.every((r) => r === 500));
+});
+
+await testAsync('sampleElevations : repli sur open-elevation si Open-Meteo échoue', async () => {
+  const points = [
+    { lat: 45, lon: 6 },
+    { lat: 45.001, lon: 6.001 },
+  ];
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(url);
+    if (url.includes('open-meteo')) return { ok: false, status: 503 };
+    const locs = url.split('locations=')[1].split('|');
+    return { ok: true, status: 200, json: async () => ({ results: locs.map(() => ({ elevation: 777 })) }) };
+  };
+  const results = await sampleElevations(points, { fetchFn, delayMs: 0, sleepFn: async () => {}, maxRetries: 0 });
+  assert.deepEqual(results, [777, 777]);
+  assert.equal(urls.length, 2);
+  assert.ok(urls[1].includes('open-elevation'));
+});
+
+await testAsync('sampleElevations : repli immédiat sur 429', async () => {
+  let calls = 0;
+  const fetchFn = async (url) => {
+    calls++;
+    if (calls === 1) return { ok: false, status: 429 };
+    const locs = url.split('locations=')[1].split('|');
+    return { ok: true, status: 200, json: async () => ({ results: locs.map(() => ({ elevation: 100 })) }) };
+  };
+  const results = await sampleElevations([{ lat: 45, lon: 6 }], {
+    fetchFn,
+    delayMs: 0,
+    sleepFn: async () => {},
+    maxRetries: 1,
+  });
+  assert.deepEqual(results, [100]);
+  assert.equal(calls, 2, 'Open-Meteo 429 puis open-elevation succès');
+});
+
+await testAsync('sampleElevations : backoff entre les rounds puis succès', async () => {
+  let calls = 0;
+  let sleeps = 0;
+  const fetchFn = async (url) => {
+    calls++;
+    if (calls <= 2) return { ok: false, status: 503 };
+    const lats = url.split('latitude=')[1].split('&')[0].split(',');
+    return { ok: true, status: 200, json: async () => ({ elevation: lats.map(() => 5) }) };
+  };
+  const results = await sampleElevations([{ lat: 45, lon: 6 }], {
+    fetchFn,
+    delayMs: 0,
+    sleepFn: async () => {
+      sleeps++;
+    },
+    maxRetries: 1,
+  });
+  assert.deepEqual(results, [5]);
+  assert.equal(calls, 3, '2 fournisseurs en échec puis succès au round suivant');
+  assert.equal(sleeps, 1, 'une pause entre les rounds');
+});
+
+await testAsync("sampleElevations : erreur explicite si tous les services échouent", async () => {
+  const fetchFn = async () => ({ ok: false, status: 503 });
+  await assert.rejects(
+    () => sampleElevations([{ lat: 45, lon: 6 }], { fetchFn, delayMs: 0, sleepFn: async () => {}, maxRetries: 0 }),
+    (e) => /altitude injoignable/.test(e.message) && /conservés/.test(e.message)
+  );
 });
 
 test('interpolateElevations comble les trous', () => {
