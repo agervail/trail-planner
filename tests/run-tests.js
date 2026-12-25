@@ -13,7 +13,15 @@ import {
 } from '../js/model.js';
 import { buildGraph, dijkstra, nearestNode, surfaceFactor } from '../js/graph.js';
 import { buildOverpassQuery, fetchTrailWays } from '../js/overpass.js';
-import { sampleElevations, interpolateElevations, makeCache } from '../js/elevation.js';
+import {
+  sampleElevations,
+  sampleElevationsTerrarium,
+  interpolateElevations,
+  makeCache,
+  lonLatToGlobalPixel,
+  decodeTerrarium,
+  sampleTileBilinear,
+} from '../js/elevation.js';
 import { generateLoops, loopToGpx } from '../js/loops.js';
 import { buildFit } from './fit-builder.js';
 
@@ -633,6 +641,142 @@ test('interpolateElevations comble les trous', () => {
   interpolateElevations(g, [way]);
   approx(g.nodes[1].ele, 200, 1e-9, 'nœud 1');
   approx(g.nodes[2].ele, 300, 1e-9, 'nœud 2');
+});
+
+console.log('--- elevation terrarium ---');
+test('decodeTerrarium convertit RGB en altitude', () => {
+  assert.equal(decodeTerrarium(128, 0, 0), 0);
+  assert.equal(decodeTerrarium(129, 103, 0), 359);
+  approx(decodeTerrarium(129, 104, 164), 360.64, 0.01, 'pixel réel validé sur tuile AWS');
+});
+
+test('lonLatToGlobalPixel : calculs validés sur la tuile réelle', () => {
+  const g0 = lonLatToGlobalPixel(0, 0, 0);
+  approx(g0.x, 128, 1e-9, 'z0 x');
+  approx(g0.y, 128, 1e-9, 'z0 y');
+  const g = lonLatToGlobalPixel(45.6312, 6.447, 13);
+  approx(g.x, 4242 * 256 + 180, 1, 'z13 x (tuile 4242, pixel 180)');
+  approx(g.y, 2926 * 256 + 113, 1, 'z13 y (tuile 2926, pixel 113)');
+});
+
+function fakeTile(width, height, eleFn) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const v = eleFn(x, y) + 32768;
+      const r = Math.floor(v / 256);
+      const rem = v - r * 256;
+      const g = Math.floor(rem);
+      const b = Math.round((rem - g) * 256);
+      const i = (y * width + x) * 4;
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+      data[i + 3] = 255;
+    }
+  }
+  return { data, width, height };
+}
+
+test('sampleTileBilinear : interpolation et clamping', () => {
+  const tile = fakeTile(2, 2, (x, y) => 100 * (y * 2 + x));
+  assert.equal(sampleTileBilinear(tile, 0, 0), 0);
+  assert.equal(sampleTileBilinear(tile, 1, 1), 300);
+  approx(sampleTileBilinear(tile, 0.5, 0.5), 150, 1e-6, 'centre = moyenne des 4 pixels');
+  approx(sampleTileBilinear(tile, 0.5, 0), 50, 1e-6, 'milieu du bord haut');
+  assert.equal(sampleTileBilinear(tile, 5, 5), 300, 'clamp hors tuile');
+  assert.equal(sampleTileBilinear(tile, -3, -3), 0, 'clamp coordonnées négatives');
+});
+
+await testAsync('sampleElevationsTerrarium : regroupement par tuile et échantillonnage', async () => {
+  const calls = [];
+  const loadTile = async (url) => {
+    calls.push(url);
+    return fakeTile(256, 256, () => 500);
+  };
+  const points = [
+    { lat: 45.6312, lon: 6.447 },
+    { lat: 45.6313, lon: 6.4471 },
+    { lat: 46.5, lon: 7.5 },
+  ];
+  const progress = [];
+  const results = await sampleElevationsTerrarium(points, {
+    loadTile,
+    sleepFn: async () => {},
+    delayMs: 0,
+    onProgress: (d, t) => progress.push([d, t]),
+  });
+  assert.deepEqual(results, [500, 500, 500]);
+  assert.equal(calls.length, 2, 'une requête par tuile distincte');
+  assert.ok(calls[0].includes('s3.amazonaws.com/elevation-tiles-prod/terrarium/13/'));
+  assert.deepEqual(progress[progress.length - 1], [3, 3]);
+});
+
+await testAsync('sampleElevations : déduplique les points partageant une clé de cache', async () => {
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(url);
+    const lats = url.split('latitude=')[1].split('&')[0].split(',');
+    return { ok: true, status: 200, json: async () => ({ elevation: lats.map(() => 7) }) };
+  };
+  const points = [
+    { lat: 45.00001, lon: 6.00001 },
+    { lat: 45.00002, lon: 6.00002 },
+    { lat: 45.0001, lon: 6.0001 },
+  ];
+  const results = await sampleElevations(points, {
+    fetchFn,
+    delayMs: 0,
+    sleepFn: async () => {},
+    maxRetries: 0,
+  });
+  assert.deepEqual(results, [7, 7, 7]);
+  assert.equal(urls.length, 1);
+  assert.equal(
+    urls[0].split('latitude=')[1].split('&')[0].split(',').length,
+    2,
+    '2 coordonnées uniques interrogées au lieu de 3'
+  );
+});
+
+await testAsync('sampleElevations : repli Open-Meteo si les tuiles terrain échouent', async () => {
+  const loadTile = async () => {
+    throw new Error('panne S3');
+  };
+  const fetchFn = async (url) => {
+    assert.ok(url.includes('open-meteo'));
+    const lats = url.split('latitude=')[1].split('&')[0].split(',');
+    return { ok: true, status: 200, json: async () => ({ elevation: lats.map(() => 42) }) };
+  };
+  const results = await sampleElevations([{ lat: 45, lon: 6 }], {
+    loadTile,
+    fetchFn,
+    delayMs: 0,
+    sleepFn: async () => {},
+    maxRetries: 0,
+  });
+  assert.deepEqual(results, [42]);
+});
+
+await testAsync("sampleElevations : erreur agrégée si tout échoue", async () => {
+  const loadTile = async () => {
+    throw new Error('panne S3');
+  };
+  const fetchFn = async () => ({ ok: false, status: 503 });
+  await assert.rejects(
+    () =>
+      sampleElevations([{ lat: 45, lon: 6 }], {
+        loadTile,
+        fetchFn,
+        delayMs: 0,
+        sleepFn: async () => {},
+        maxRetries: 0,
+      }),
+    (e) =>
+      /tuiles terrain/.test(e.message) &&
+      /open-elevation HTTP 503/.test(e.message) &&
+      /conservés/.test(e.message)
+  );
 });
 
 console.log('--- loops ---');
