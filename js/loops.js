@@ -90,7 +90,7 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromSt
   const minutes = predictMinutes(model, distanceKm, gain, effortIF);
   if (!isFinite(minutes) || minutes <= 0) return null;
 
-  return {
+  return orientStartWithAscent({
     nodeIds: full,
     coords,
     elevations: filled,
@@ -99,7 +99,24 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromSt
     minutes,
     trailRatio: totalM > 0 ? trailM / totalM : 0,
     edgeSet,
-  };
+  });
+}
+
+export function orientStartWithAscent(loop) {
+  const eles = loop.elevations;
+  if (!eles || eles.length < 3) return loop;
+  const mid = Math.floor(eles.length / 2);
+  const firstGain = elevationStats(eles.slice(0, mid + 1), 4).gain;
+  const secondGain = elevationStats(eles.slice(mid), 4).gain;
+  if (secondGain > firstGain) {
+    return {
+      ...loop,
+      nodeIds: loop.nodeIds.slice().reverse(),
+      coords: loop.coords.slice().reverse(),
+      elevations: eles.slice().reverse(),
+    };
+  }
+  return loop;
 }
 
 export function selectLoops(candidates, targetMinutes, tolerance, maxLoops = 4) {

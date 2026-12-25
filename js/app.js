@@ -6,11 +6,12 @@ import { buildGraph, snapToNetwork } from './graph.js';
 import { fetchTrailWays } from './overpass.js';
 import { sampleElevations, assignElevations, interpolateElevations, makeCache } from './elevation.js';
 import { generateLoops, loopToGpx } from './loops.js';
-import { clamp } from './geo.js';
+import { clamp, haversine, bearing } from './geo.js';
 
 const LS_ACTIVITIES = 'tp_activities_v1';
 const LS_SETTINGS = 'tp_settings_v1';
 const LS_START = 'tp_start_v1';
+const LS_CALIBRATION = 'tp_calibration_v1';
 const LOOP_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231'];
 
 const state = {
@@ -112,7 +113,6 @@ function setStart(lat, lon) {
   save(LS_START, state.start);
   placeStartMarker();
   updateStartLabel();
-  clearLoops();
 }
 
 function clearLoops() {
@@ -136,6 +136,8 @@ function renderModelSummary() {
   el.classList.toggle('naismith', m.source === 'naismith');
   const flatSpeed = m.a > 0 ? (1 / m.a).toFixed(1).replace('.', ',') : '—';
   const climbCost = m.b > 0 ? (m.b * 6).toFixed(0) : '—';
+  $('calibration-peg').textContent =
+    `Allure à plat ≈ ${flatSpeed} km/h · D+ ≈ ${climbCost} min/100 m`;
   const lines = [];
   lines.push(`<strong>Modèle « ${sportLabel} »</strong> : ` +
     (m.source === 'regression'
@@ -272,7 +274,7 @@ function renderLoops() {
     .map((loop, i) => {
       const color = LOOP_COLORS[i % LOOP_COLORS.length];
       const hr = m.hrNormalized ? Math.round(effortIF * m.lthr) + ' bpm estimés' : null;
-      return `<div class="loop" style="border-left-color:${color}" data-idx="${i}">
+      return `<div class="loop${loop.hidden ? ' loop-hidden' : ''}" style="border-left-color:${color}" data-idx="${i}">
         <div class="loop-head">
           <strong>Boucle ${i + 1}</strong>
           <span class="badge ${loop.inTolerance ? 'ok' : 'warn'}">${loop.inTolerance ? 'dans la cible' : 'proche de la cible'}</span>
@@ -284,6 +286,7 @@ function renderLoops() {
         </div>
         <div class="loop-actions">
           <button class="view-btn" type="button">Voir sur la carte</button>
+          <button class="toggle-btn" type="button">${loop.hidden ? 'Afficher' : 'Masquer'}</button>
           <button class="gpx-btn" type="button">Exporter GPX</button>
         </div>
       </div>`;
@@ -294,7 +297,13 @@ function renderLoops() {
     const idx = parseInt(div.getAttribute('data-idx'), 10);
     div.querySelector('.view-btn').addEventListener('click', () => {
       const layer = state.loopLayers[idx];
-      if (layer) state.map.fitBounds(layer.getBounds(), { padding: [30, 30] });
+      if (layer) {
+        if (state.loops[idx].hidden) setLoopVisible(idx, true);
+        state.map.fitBounds(layer.getBounds(), { padding: [30, 30] });
+      }
+    });
+    div.querySelector('.toggle-btn').addEventListener('click', () => {
+      setLoopVisible(idx, !!state.loops[idx].hidden);
     });
     div.querySelector('.gpx-btn').addEventListener('click', () => {
       const loop = state.loops[idx];
@@ -304,15 +313,68 @@ function renderLoops() {
   });
 }
 
+function setLoopVisible(idx, visible) {
+  const loop = state.loops[idx];
+  const layer = state.loopLayers[idx];
+  if (!loop || !layer) return;
+  loop.hidden = !visible;
+  if (visible) layer.addTo(state.map);
+  else layer.remove();
+  renderLoops();
+}
+
+function loopArrows(loop, color) {
+  const coords = loop.coords;
+  const totalM = loop.distanceKm * 1000;
+  if (coords.length < 2 || !(totalM > 0)) return [];
+  const count = clamp(Math.round(totalM / 400), 3, 12);
+  const spacing = totalM / count;
+  const markers = [];
+  let acc = 0;
+  let next = spacing / 2;
+  for (let i = 1; i < coords.length; i++) {
+    const [lat1, lon1] = coords[i - 1];
+    const [lat2, lon2] = coords[i];
+    const d = haversine(lat1, lon1, lat2, lon2);
+    if (d <= 0) continue;
+    while (next <= acc + d) {
+      const t = (next - acc) / d;
+      const b = bearing(lat1, lon1, lat2, lon2);
+      markers.push(
+        L.marker([lat1 + (lat2 - lat1) * t, lon1 + (lon2 - lon1) * t], {
+          icon: L.divIcon({
+            className: 'loop-arrow',
+            html: `<span style="color:${color};transform:rotate(${b - 90}deg)">➤</span>`,
+            iconSize: [18, 18],
+            iconAnchor: [9, 9],
+          }),
+          interactive: false,
+          keyboard: false,
+          zIndexOffset: -100,
+        })
+      );
+      next += spacing;
+    }
+    acc += d;
+  }
+  return markers;
+}
+
 function drawLoops() {
   state.loopLayers.forEach((l) => l.remove());
-  state.loopLayers = state.loops.map((loop, i) =>
-    L.polyline(loop.coords, { color: LOOP_COLORS[i % LOOP_COLORS.length], weight: 4, opacity: 0.85 }).addTo(state.map)
-  );
-  if (state.loopLayers.length) {
-    const group = L.featureGroup(state.loopLayers);
-    state.map.fitBounds(group.getBounds(), { padding: [30, 30] });
-  }
+  state.loopLayers = state.loops.map((loop, i) => {
+    const color = LOOP_COLORS[i % LOOP_COLORS.length];
+    const group = L.featureGroup();
+    L.polyline(loop.coords, { color, weight: 4, opacity: 0.85 }).addTo(group);
+    loopArrows(loop, color).forEach((m) => m.addTo(group));
+    if (!loop.hidden) group.addTo(state.map);
+    return group;
+  });
+  const bounds = L.latLngBounds([]);
+  state.loops.forEach((loop) => {
+    if (!loop.hidden) loop.coords.forEach((c) => bounds.extend(c));
+  });
+  if (bounds.isValid()) state.map.fitBounds(bounds, { padding: [30, 30] });
 }
 
 function download(filename, text) {
@@ -413,6 +475,9 @@ async function onGenerate() {
 }
 
 function bindEvents() {
+  const calDetails = $('calibration-details');
+  calDetails.open = load(LS_CALIBRATION, { open: true }).open;
+  calDetails.addEventListener('toggle', () => save(LS_CALIBRATION, { open: calDetails.open }));
   $('btn-generate').addEventListener('click', onGenerate);
   $('btn-geoloc').addEventListener('click', () => {
     if (!navigator.geolocation) {

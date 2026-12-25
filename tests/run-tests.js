@@ -22,7 +22,7 @@ import {
   decodeTerrarium,
   sampleTileBilinear,
 } from '../js/elevation.js';
-import { generateLoops, loopToGpx, selectLoops } from '../js/loops.js';
+import { generateLoops, loopToGpx, selectLoops, orientStartWithAscent } from '../js/loops.js';
 import { buildFit } from './fit-builder.js';
 
 let passed = 0;
@@ -841,6 +841,53 @@ test('generateLoops produit des boucles valides et déterministes', () => {
   }
   const loops2 = generateLoops(opts);
   approx(loops2[0].distanceKm, loops[0].distanceKm, 1e-9, 'déterminisme (même seed)');
+});
+
+test('orientStartWithAscent : inverse la boucle si la montée est en deuxième partie', () => {
+  const mkLoop = (elevations) => ({
+    nodeIds: elevations.map((_, i) => i),
+    coords: elevations.map((_, i) => [45 + i * 0.001, 6]),
+    elevations,
+    distanceKm: 5,
+    ascentM: 400,
+    minutes: 30,
+    trailRatio: 1,
+    edgeSet: new Set(['a-b']),
+  });
+  const climbingSecondHalf = mkLoop([100, 100, 100, 100, 100, 200, 300, 400, 500]);
+  const reversed = orientStartWithAscent(climbingSecondHalf);
+  assert.notEqual(reversed, climbingSecondHalf, 'nouvel objet si inversion');
+  assert.equal(reversed.elevations[0], 500, 'la boucle inversée commence par la montée');
+  assert.deepEqual(reversed.nodeIds, climbingSecondHalf.nodeIds.slice().reverse());
+  assert.deepEqual(reversed.coords, climbingSecondHalf.coords.slice().reverse());
+  assert.deepEqual(reversed.edgeSet, climbingSecondHalf.edgeSet, 'edgeSet inchangé');
+  assert.equal(reversed.distanceKm, 5);
+  const ascendingFirst = mkLoop([100, 200, 300, 400, 500, 500, 500, 500, 500]);
+  assert.equal(orientStartWithAscent(ascendingFirst), ascendingFirst, 'déjà dans le bon sens : inchangée');
+  const flat = mkLoop([100, 100, 100, 100, 100]);
+  assert.equal(orientStartWithAscent(flat), flat, 'terrain plat : inchangée');
+});
+
+test('generateLoops : les boucles commencent par la montée', () => {
+  const g = elevatedGrid();
+  const startId = g.index.get(nodeKey(45.005, 6.005));
+  const loops = generateLoops({
+    graph: g,
+    startId,
+    model: LOOP_MODEL,
+    targetMinutes: 60,
+    seed: 42,
+    iterations: 200,
+  });
+  assert.ok(loops.length >= 1);
+  for (const loop of loops) {
+    const mid = Math.floor(loop.elevations.length / 2);
+    const first = elevationStats(loop.elevations.slice(0, mid + 1), 4).gain;
+    const second = elevationStats(loop.elevations.slice(mid), 4).gain;
+    assert.ok(first >= second, `D+ en première partie (${first} vs ${second})`);
+    assert.equal(loop.nodeIds[0], startId, 'départ inchangé après orientation');
+    assert.equal(loop.nodeIds[loop.nodeIds.length - 1], startId, 'retour au départ après orientation');
+  }
 });
 
 test('loopToGpx génère un GPX valide', () => {

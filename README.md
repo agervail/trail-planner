@@ -6,14 +6,14 @@ Site **100 % statique** (HTML + modules ES JavaScript, Leaflet via CDN) : aucun 
 
 ## Fonctionnalités
 
-- **Calibration personnelle** : importez vos fichiers `.gpx` ou `.fit` (glisser-déposer). Pour chaque activité : distance, D+, temps en mouvement, FC moyenne/max. Détection automatique du sport (course / rando / VTT), modifiable à la main. **Détection des doublons à l'import** (même sortie ré-importée, y compris dans un autre format) ; activités et modèle persistés dans le `localStorage`, les nouveaux imports affinent le modèle existant.
+- **Calibration personnelle** : importez vos fichiers `.gpx` ou `.fit` (glisser-déposer). Pour chaque activité : distance, D+, temps en mouvement, FC moyenne/max. Détection automatique du sport (course / rando / VTT), modifiable à la main. **Détection des doublons à l'import** (même sortie ré-importée, y compris dans un autre format) ; activités et modèle persistés dans le `localStorage`, les nouveaux imports affinent le modèle existant. **Section repliable** : une fois repliée, seules les estimations d'allure (km/h à plat, min/100 m de D+) restent visibles.
 - **Modèle d'estimation intelligent** :
   - régression linéaire `temps = a × distance + b × D+` (moindres carrés sous contrainte de positivité) ;
   - **normalisation par la fréquence cardiaque** : chaque activité est ramenée à une intensité d'endurance de référence (IF = FC moy / FC seuil, référence 0,80) avant la régression — le curseur d'effort (tranquille / endurance / soutenu) ajuste ensuite la durée prédite et estime la FC moyenne attendue ;
   - **détection de valeurs aberrantes** robuste (médiane/MAD, deux passes) ;
   - repli sur une règle de **Naismith** par sport tant que vous n'avez pas importé au moins 2 activités du sport choisi.
 - **Génération de boucles** : graphe des chemins OpenStreetMap autour du point de départ (API Overpass), altitudes SRTM 30 m (OpenTopoData, mises en cache), puis recherche randomisée de boucles (marche aléatoire sortante + retour par Dijkstra pénalisant le chemin aller) ; 3-4 suggestions diverses, notées par adéquation à la durée cible, part de sentier et dénivelé.
-- **Visualisation carte** (fond OSM ou relief OpenTopoMap) et **export GPX** de chaque boucle.
+- **Visualisation carte** (fond OSM ou relief OpenTopoMap) et **export GPX** de chaque boucle. Chaque boucle est **orientée pour commencer par la montée** et affiche des **flèches de sens de parcours** ; un bouton **Masquer/Afficher** par boucle permet de n'en montrer qu'une pour comparer les superpositions. Un clic sur la carte déplace le départ **sans effacer** les suggestions affichées.
 
 ## Mise en ligne (GitHub Pages)
 

@@ -56,26 +56,33 @@
       </section>
 
       <section class="card">
-        <h2>Calibration <span class="muted">— vos traces, 100 % locales</span></h2>
-        <label class="file-drop" id="file-drop">
-          Importez vos fichiers .gpx ou .fit (glisser-déposer ou clic)
-          <input id="input-files" type="file" accept=".gpx,.fit,.txt" multiple hidden>
-        </label>
-        <div id="activities"></div>
-        <div id="model-summary"></div>
-        <details class="settings">
-          <summary>Réglages fréquence cardiaque</summary>
-          <div class="row">
-            <label>FC max (bpm)
-              <input id="input-hrmax" type="number" min="120" max="240" placeholder="auto">
+        <details id="calibration-details">
+          <summary>
+            <span class="summary-title">Calibration <span class="muted">— vos traces, 100 % locales</span></span>
+            <span id="calibration-peg" class="muted small"></span>
+          </summary>
+          <div class="calibration-body">
+            <label class="file-drop" id="file-drop">
+              Importez vos fichiers .gpx ou .fit (glisser-déposer ou clic)
+              <input id="input-files" type="file" accept=".gpx,.fit,.txt" multiple hidden>
             </label>
-            <label>FC seuil / LTHR (bpm)
-              <input id="input-lthr" type="number" min="100" max="220" placeholder="auto">
-            </label>
+            <div id="activities"></div>
+            <div id="model-summary"></div>
+            <details class="settings">
+              <summary>Réglages fréquence cardiaque</summary>
+              <div class="row">
+                <label>FC max (bpm)
+                  <input id="input-hrmax" type="number" min="120" max="240" placeholder="auto">
+                </label>
+                <label>FC seuil / LTHR (bpm)
+                  <input id="input-lthr" type="number" min="100" max="220" placeholder="auto">
+                </label>
+              </div>
+              <p class="muted small">LTHR estimée par défaut à 87 % de la FC max observée. L'intensité d'une activité = FC moyenne / LTHR ; les durées sont ramenées à une intensité d'endurance de référence (0,80) avant la régression.</p>
+            </details>
+            <button id="btn-clear" type="button" class="danger">Tout effacer</button>
           </div>
-          <p class="muted small">LTHR estimée par défaut à 87 % de la FC max observée. L'intensité d'une activité = FC moyenne / LTHR ; les durées sont ramenées à une intensité d'endurance de référence (0,80) avant la régression.</p>
         </details>
-        <button id="btn-clear" type="button" class="danger">Tout effacer</button>
       </section>
 
       <section class="card">
