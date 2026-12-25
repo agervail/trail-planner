@@ -139,3 +139,63 @@ export function nearestNode(graph, lat, lon) {
   }
   return best ? { node: best, distance: bestDist } : null;
 }
+
+export function networkComponents(graph) {
+  const compOf = new Map();
+  const comps = [];
+  for (const n of graph.nodes) {
+    if (compOf.has(n.id)) continue;
+    const idx = comps.length;
+    const comp = { size: 0, lengthM: 0, nodes: [] };
+    const stack = [n.id];
+    compOf.set(n.id, idx);
+    while (stack.length) {
+      const id = stack.pop();
+      comp.size++;
+      comp.nodes.push(id);
+      for (const e of graph.adj.get(id) || []) {
+        comp.lengthM += e.dist / 2;
+        if (!compOf.has(e.to)) {
+          compOf.set(e.to, idx);
+          stack.push(e.to);
+        }
+      }
+    }
+    comps.push(comp);
+  }
+  const infoOf = new Map();
+  for (const [id, idx] of compOf) infoOf.set(id, comps[idx]);
+  return infoOf;
+}
+
+export function snapToNetwork(graph, lat, lon, maxDist = 500) {
+  if (!graph.nodes.length) return null;
+  const infoOf = networkComponents(graph);
+  let best = null;
+  let nearest = null;
+  for (const n of graph.nodes) {
+    const d = haversine(lat, lon, n.lat, n.lon);
+    if (!nearest || d < nearest.distance) nearest = { node: n, distance: d };
+    if (d > maxDist) continue;
+    const info = infoOf.get(n.id);
+    const score = info.lengthM - 2 * d;
+    if (!best || score > best.score) {
+      best = { node: n, distance: d, componentSize: info.size, componentLengthM: info.lengthM, score };
+    }
+  }
+  if (best) {
+    return {
+      node: best.node,
+      distance: best.distance,
+      componentSize: best.componentSize,
+      componentLengthM: best.componentLengthM,
+    };
+  }
+  const info = infoOf.get(nearest.node.id);
+  return {
+    node: nearest.node,
+    distance: nearest.distance,
+    componentSize: info.size,
+    componentLengthM: info.lengthM,
+  };
+}

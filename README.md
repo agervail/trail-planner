@@ -47,8 +47,8 @@ Réglages FC : FC max et FC seuil (LTHR) sont estimés automatiquement (LTHR = 8
 
 ## Génération des boucles
 
-1. Distance cible déduite du modèle (inversion de la formule avec le ratio D+/distance médian de vos activités) ; rayon de recherche Overpass = distance / 2,2 (800 m – 8 km).
-2. Graphe : les ways OSM (`path`, `footway`, `track`, `trail`, `steps`, `pedestrian`, + petites routes en option) ; nœuds dédupliqués par coordonnée (~1 m) ; coût des routes pénalisé pour favoriser les sentiers.
+1. Distance cible déduite du modèle (inversion de la formule avec le ratio D+/distance médian de vos activités) ; rayon de recherche Overpass = distance / 2,2 (800 m – 8 km) ; **si aucune boucle n'est trouvée, le rayon est automatiquement doublé** (jusqu'à 8 km).
+2. Graphe : les ways OSM (`path`, `footway`, `track`, `trail`, `steps`, `pedestrian`, + petites routes en option) ; nœuds dédupliqués par coordonnée (~1 m) ; coût des routes pénalisé pour favoriser les sentiers. **Le départ est accroché au réseau principal dans un rayon de 500 m** (score = longueur du réseau − 2×distance) plutôt qu'au simple nœud le plus proche, qui peut appartenir à un fragment isolé de quelques mètres — cause fréquente du « aucune boucle trouvée ».
 3. Altitudes : **tuiles Terrarium AWS** (zoom 13, ~20 m/pixel, décodage bilinéaire via canvas dans le navigateur) en primaire — pas de quota ni de clé, quelques tuiles par génération ; repli sur les API Open-Meteo puis open-elevation (soumises à des quotas par IP, d'où le choix des tuiles en primaire) ; déduplication des points par clé de cache (4 décimales) ; cache `localStorage` (préfixe `tp_ele_v3_`) ; interpolation le long des ways pour combler les trous.
 4. 80 itérations : marche aléatoire sortante (préférence directionnelle et sentiers) jusqu'à 35-55 % de la distance cible, puis Dijkstra de retour au départ avec pénalité ×5 sur les arêtes de l'aller → boucle. Filtrage distance/durée, déduplication par recouvrement d'arêtes, top 4 par score.
 

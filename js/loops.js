@@ -50,7 +50,7 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF) {
     cur = chosen.to;
     outPath.push(cur);
   }
-  if (dist < goalOut * 0.4) return null;
+  if (dist < goalOut * 0.25) return null;
 
   const ret = dijkstra(
     graph,
@@ -80,7 +80,7 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF) {
     }
   }
   const distanceKm = totalM / 1000;
-  if (distanceKm < dTargetKm * 0.4 || distanceKm > dTargetKm * 2.4) return null;
+  if (distanceKm < dTargetKm * 0.25 || distanceKm > dTargetKm * 2.4) return null;
 
   const knownEles = elevations.filter((e) => e != null);
   if (knownEles.length < elevations.length * 0.5) return null;

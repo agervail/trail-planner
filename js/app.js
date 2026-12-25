@@ -2,7 +2,7 @@ import { parseGpx } from './gpx.js';
 import { parseFit } from './fit.js';
 import { computeActivityStats, SPORTS, findDuplicate } from './activity.js';
 import { fitModel, expectedDistanceKm, medianAscentRatio } from './model.js';
-import { buildGraph, nearestNode } from './graph.js';
+import { buildGraph, snapToNetwork } from './graph.js';
 import { fetchTrailWays } from './overpass.js';
 import { sampleElevations, assignElevations, interpolateElevations, makeCache } from './elevation.js';
 import { generateLoops, loopToGpx } from './loops.js';
@@ -341,43 +341,58 @@ async function onGenerate() {
   try {
     const ascentRatio = medianAscentRatio(state.activities.filter((a) => a.sport === state.sport));
     const dExp = expectedDistanceKm(model, targetMinutes / 60, model.hrNormalized ? effortIF : null, ascentRatio);
-    const radius = clamp((dExp * 1000) / 2.2, 800, 8000);
-    setStatus(`Recherche des chemins dans un rayon de ${(radius / 1000).toFixed(1)} km (Overpass)…`);
-    await sleep(30);
-    const ways = await fetchTrailWays(state.start.lat, state.start.lon, radius, includeRoads, {
-      onStatus: (msg) => setStatus(msg),
-    });
-    const graph = buildGraph(ways);
-    const nearest = nearestNode(graph, state.start.lat, state.start.lon);
-    if (!nearest || nearest.distance > 800) {
-      throw new Error('Aucun chemin dans un rayon de 800 m autour de ce point. Changez de départ ou augmentez la durée cible.');
-    }
-    setStatus(`Altitude : ${graph.nodes.length} points à échantillonner (mis en cache ensuite)…`);
-    await sleep(30);
+    const baseRadius = clamp((dExp * 1000) / 2.2, 800, 8000);
+    const radii = [baseRadius];
+    if (baseRadius < 8000) radii.push(Math.min(baseRadius * 2, 8000));
     const cache = makeCache(localStorage);
-    const elevations = await sampleElevations(graph.nodes, {
-      cache,
-      onProgress: (done, total) => setStatus(`Altitude : ${done}/${total} points…`),
-      onStatus: (msg) => setStatus(msg),
-    });
-    assignElevations(graph, elevations);
-    interpolateElevations(graph, ways);
-    setStatus('Calcul des boucles…');
-    await sleep(30);
-    const loops = generateLoops({
-      graph,
-      startId: nearest.node.id,
-      model,
-      targetMinutes,
-      tolerance,
-      effortIF: model.hrNormalized ? effortIF : null,
-      ascentRatio,
-    });
+    let loops = [];
+    for (let attempt = 0; attempt < radii.length; attempt++) {
+      const radius = radii[attempt];
+      if (attempt === 0) {
+        setStatus(`Recherche des chemins dans un rayon de ${(radius / 1000).toFixed(1)} km (Overpass)…`);
+      } else {
+        setStatus(`Aucune boucle à ${(radii[attempt - 1] / 1000).toFixed(1)} km — élargissement à ${(radius / 1000).toFixed(1)} km…`);
+      }
+      await sleep(30);
+      const ways = await fetchTrailWays(state.start.lat, state.start.lon, radius, includeRoads, {
+        onStatus: (msg) => setStatus(msg),
+      });
+      const graph = buildGraph(ways);
+      const snap = snapToNetwork(graph, state.start.lat, state.start.lon, 500);
+      if (!snap || snap.distance > 800) {
+        throw new Error('Aucun chemin dans un rayon de 800 m autour de ce point. Changez de départ ou augmentez la durée cible.');
+      }
+      if (snap.distance > 120) {
+        setStatus(`Départ ajusté à ${Math.round(snap.distance)} m du clic pour rejoindre le réseau principal de chemins…`);
+        await sleep(30);
+      }
+      setStatus(`Altitude : ${graph.nodes.length} points à échantillonner (mis en cache ensuite)…`);
+      await sleep(30);
+      const elevations = await sampleElevations(graph.nodes, {
+        cache,
+        onProgress: (done, total) => setStatus(`Altitude : ${done}/${total} points…`),
+        onStatus: (msg) => setStatus(msg),
+      });
+      assignElevations(graph, elevations);
+      interpolateElevations(graph, ways);
+      setStatus('Calcul des boucles…');
+      await sleep(30);
+      loops = generateLoops({
+        graph,
+        startId: snap.node.id,
+        model,
+        targetMinutes,
+        tolerance,
+        effortIF: model.hrNormalized ? effortIF : null,
+        ascentRatio,
+      });
+      if (loops.length) break;
+    }
     state.loops = loops;
     renderLoops();
     drawLoops();
     if (!loops.length) {
-      setStatus('Aucune boucle trouvée. Essayez une autre durée, un autre effort ou un autre point de départ.', true);
+      setStatus('Aucune boucle trouvée, même en élargissant la zone. Essayez une autre durée ou un autre départ, ou cochez « Autoriser les petites routes ».', true);
     } else {
       setStatus(`${loops.length} boucle(s) suggérée(s).`);
     }

@@ -11,7 +11,7 @@ import {
   medianAscentRatio,
   estimateLthr,
 } from '../js/model.js';
-import { buildGraph, dijkstra, nearestNode, surfaceFactor } from '../js/graph.js';
+import { buildGraph, dijkstra, nearestNode, snapToNetwork, networkComponents, surfaceFactor } from '../js/graph.js';
 import { buildOverpassQuery, fetchTrailWays } from '../js/overpass.js';
 import {
   sampleElevations,
@@ -410,6 +410,30 @@ test('nearestNode et surfaceFactor', () => {
   assert.equal(surfaceFactor('path'), 1);
   assert.equal(surfaceFactor('residential'), 1.7);
   assert.equal(surfaceFactor('inconnu'), 1.3);
+});
+
+function fragmentedWays() {
+  const ways = [
+    { tags: { highway: 'path' }, geometry: [{ lat: 45.0004, lon: 6.0 }, { lat: 45.0004, lon: 6.0005 }] },
+  ];
+  const lats = [45.0025, 45.003, 45.0035, 45.004, 45.0045];
+  const lons = [6.0, 6.0025, 6.005, 6.0075, 6.01];
+  for (const lat of lats) ways.push({ tags: { highway: 'path' }, geometry: lons.map((lon) => ({ lat, lon })) });
+  for (const lon of lons) ways.push({ tags: { highway: 'path' }, geometry: lats.map((lat) => ({ lat, lon })) });
+  return ways;
+}
+
+test('networkComponents et snapToNetwork : évite les fragments isolés', () => {
+  const g = buildGraph(fragmentedWays());
+  const comps = networkComponents(g);
+  const lengths = [...new Set([...comps.values()].map((c) => c.lengthM))].sort((a, b) => b - a);
+  assert.ok(lengths[0] > 5000, 'grande composante: ' + lengths[0].toFixed(0) + ' m');
+  assert.ok(lengths[1] < 100, 'petit fragment: ' + lengths[1].toFixed(0) + ' m');
+  const snap = snapToNetwork(g, 45.0, 6.0, 500);
+  assert.ok(comps.get(snap.node.id).lengthM > 5000, 'accroché au grand réseau');
+  assert.ok(snap.distance > 200, 'snap à distance: ' + snap.distance.toFixed(0) + ' m');
+  const snapCourt = snapToNetwork(g, 45.0, 6.0, 100);
+  assert.ok(comps.get(snapCourt.node.id).lengthM < 100, 'à portée courte, on garde le plus proche');
 });
 
 console.log('--- overpass ---');
@@ -835,6 +859,39 @@ test('loopToGpx génère un GPX valide', () => {
   assert.ok(gpx.includes('<name>Ma &lt;boucle&gt;</name>'));
   assert.equal(gpx.match(/<trkpt /g).length, loops[0].coords.length);
   assert.ok(gpx.includes('<ele>'));
+});
+
+test('generateLoops : départ fragmenté, resnapé sur le réseau principal (régression)', () => {
+  const ways = [
+    { tags: { highway: 'path' }, geometry: [{ lat: 45.0004, lon: 6.0 }, { lat: 45.0004, lon: 6.0005 }] },
+  ];
+  const lats = [45.004, 45.005, 45.006, 45.007, 45.008, 45.009, 45.01];
+  const lons = [6.004, 6.005, 6.006, 6.007, 6.008, 6.009, 6.01];
+  for (const lat of lats) ways.push({ tags: { highway: 'path' }, geometry: lons.map((lon) => ({ lat, lon })) });
+  for (const lon of lons) ways.push({ tags: { highway: 'path' }, geometry: lats.map((lat) => ({ lat, lon })) });
+  const g = buildGraph(ways);
+  for (const n of g.nodes) n.ele = 500 + (n.lat - 45) * 10000 + (n.lon - 6) * 5000;
+  const naive = nearestNode(g, 45.0, 6.0);
+  const snap = snapToNetwork(g, 45.0, 6.0, 700);
+  assert.notEqual(snap.node.id, naive.node.id, 'le snap évite le fragment isolé');
+  const loopsNaive = generateLoops({
+    graph: g,
+    startId: naive.node.id,
+    model: LOOP_MODEL,
+    targetMinutes: 60,
+    seed: 42,
+    iterations: 100,
+  });
+  assert.equal(loopsNaive.length, 0, 'depuis le fragment, aucune boucle (le bug initial)');
+  const loops = generateLoops({
+    graph: g,
+    startId: snap.node.id,
+    model: LOOP_MODEL,
+    targetMinutes: 60,
+    seed: 42,
+    iterations: 200,
+  });
+  assert.ok(loops.length >= 1, 'depuis le réseau principal, des boucles sont trouvées');
 });
 
 console.log(`\n${passed} tests réussis, ${failed} échoués`);
