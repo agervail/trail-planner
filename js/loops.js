@@ -7,7 +7,7 @@ function edgeKey(a, b) {
   return a < b ? a + '-' + b : b + '-' + a;
 }
 
-function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF) {
+function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromStart) {
   const nodes = graph.nodes;
   const targetDist = dTargetKm * (0.75 + rng() * 0.6);
   const turnFrac = 0.35 + rng() * 0.2;
@@ -31,6 +31,7 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF) {
         const diff = angleDiff(b, heading);
         w *= diff < 60 ? 2 : diff > 120 ? 0.25 : 1;
       }
+      w *= distFromStart[e.to] > distFromStart[cur] ? 1.6 : 0.7;
       return w * (0.3 + rng());
     });
     const sum = weights.reduce((s, w) => s + w, 0);
@@ -101,6 +102,30 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF) {
   };
 }
 
+export function selectLoops(candidates, targetMinutes, tolerance, maxLoops = 4) {
+  const delta = (c) => Math.abs(c.minutes - targetMinutes) / targetMinutes;
+  const score = (c) =>
+    3 * (1 - Math.min(delta(c), 1)) +
+    0.5 * (c.trailRatio || 0) +
+    0.3 * Math.min((c.ascentM || 0) / 400, 1);
+  const inTol = candidates.filter((c) => delta(c) <= tolerance);
+  const pool = (inTol.length ? inTol : candidates).slice().sort((a, b) => score(b) - score(a));
+  const picked = [];
+  for (const c of pool) {
+    if (picked.length >= maxLoops) break;
+    const overlap = (p) => {
+      const a = c.edgeSet || new Set();
+      const b = p.edgeSet || new Set();
+      if (!a.size || !b.size) return 0;
+      let shared = 0;
+      for (const k of a) if (b.has(k)) shared++;
+      return shared / Math.min(a.size, b.size);
+    };
+    if (picked.every((p) => overlap(p) < 0.6)) picked.push(c);
+  }
+  return picked.map((c) => ({ ...c, inTolerance: delta(c) <= tolerance }));
+}
+
 export function generateLoops(options) {
   const {
     graph,
@@ -116,31 +141,17 @@ export function generateLoops(options) {
   } = options;
   const rng = mulberry32(seed === null ? Math.floor(Math.random() * 2 ** 31) : seed);
   const dTarget = expectedDistanceKm(model, targetMinutes / 60, effortIF, ascentRatio);
+  const distFromStart = new Float64Array(graph.nodes.length);
+  const startNode = graph.nodes[startId];
+  for (const n of graph.nodes) {
+    distFromStart[n.id] = haversine(startNode.lat, startNode.lon, n.lat, n.lon);
+  }
   const candidates = [];
   for (let i = 0; i < iterations; i++) {
-    const c = attemptLoop(graph, startId, dTarget, rng, model, effortIF);
+    const c = attemptLoop(graph, startId, dTarget, rng, model, effortIF, distFromStart);
     if (c) candidates.push(c);
   }
-  const score = (c) =>
-    2 * (1 - Math.min(Math.abs(c.minutes - targetMinutes) / targetMinutes, 1)) +
-    c.trailRatio +
-    0.3 * Math.min(c.ascentM / 400, 1);
-  candidates.sort((x, y) => score(y) - score(x));
-
-  const picked = [];
-  for (const c of candidates) {
-    if (picked.length >= maxLoops) break;
-    const overlap = (p) => {
-      let shared = 0;
-      for (const k of c.edgeSet) if (p.edgeSet.has(k)) shared++;
-      return shared / Math.min(c.edgeSet.size, p.edgeSet.size);
-    };
-    if (picked.every((p) => overlap(p) < 0.6)) picked.push(c);
-  }
-  return picked.map((c) => ({
-    ...c,
-    inTolerance: Math.abs(c.minutes - targetMinutes) <= targetMinutes * tolerance,
-  }));
+  return selectLoops(candidates, targetMinutes, tolerance, maxLoops);
 }
 
 export function loopToGpx(loop, name) {

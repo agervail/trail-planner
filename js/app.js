@@ -342,16 +342,16 @@ async function onGenerate() {
     const ascentRatio = medianAscentRatio(state.activities.filter((a) => a.sport === state.sport));
     const dExp = expectedDistanceKm(model, targetMinutes / 60, model.hrNormalized ? effortIF : null, ascentRatio);
     const baseRadius = clamp((dExp * 1000) / 2.2, 800, 8000);
-    const radii = [baseRadius];
-    if (baseRadius < 8000) radii.push(Math.min(baseRadius * 2, 8000));
+    const radii = [...new Set([baseRadius, Math.min(baseRadius * 2, 8000), Math.min(baseRadius * 4, 8000)])];
     const cache = makeCache(localStorage);
-    let loops = [];
+    let bestLoops = [];
+    let bestDelta = Infinity;
     for (let attempt = 0; attempt < radii.length; attempt++) {
       const radius = radii[attempt];
       if (attempt === 0) {
         setStatus(`Recherche des chemins dans un rayon de ${(radius / 1000).toFixed(1)} km (Overpass)…`);
       } else {
-        setStatus(`Aucune boucle à ${(radii[attempt - 1] / 1000).toFixed(1)} km — élargissement à ${(radius / 1000).toFixed(1)} km…`);
+        setStatus(`Boucles trop éloignées de votre cible à ${(radii[attempt - 1] / 1000).toFixed(1)} km — élargissement à ${(radius / 1000).toFixed(1)} km…`);
       }
       await sleep(30);
       const ways = await fetchTrailWays(state.start.lat, state.start.lon, radius, includeRoads, {
@@ -377,7 +377,7 @@ async function onGenerate() {
       interpolateElevations(graph, ways);
       setStatus('Calcul des boucles…');
       await sleep(30);
-      loops = generateLoops({
+      const loops = generateLoops({
         graph,
         startId: snap.node.id,
         model,
@@ -386,15 +386,24 @@ async function onGenerate() {
         effortIF: model.hrNormalized ? effortIF : null,
         ascentRatio,
       });
-      if (loops.length) break;
+      const delta = loops.length
+        ? Math.min(...loops.map((l) => Math.abs(l.minutes - targetMinutes) / targetMinutes))
+        : Infinity;
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        bestLoops = loops;
+      }
+      if (loops.length && delta <= tolerance) break;
     }
-    state.loops = loops;
+    state.loops = bestLoops;
     renderLoops();
     drawLoops();
-    if (!loops.length) {
+    if (!bestLoops.length) {
       setStatus('Aucune boucle trouvée, même en élargissant la zone. Essayez une autre durée ou un autre départ, ou cochez « Autoriser les petites routes ».', true);
+    } else if (bestDelta > tolerance) {
+      setStatus(`${bestLoops.length} boucle(s) suggérée(s), mais aucune dans la tolérance de ${Math.round(tolerance * 100)} % — les durées restent indicatives.`, true);
     } else {
-      setStatus(`${loops.length} boucle(s) suggérée(s).`);
+      setStatus(`${bestLoops.length} boucle(s) suggérée(s), dans votre cible de ${targetMinutes} min.`);
     }
   } catch (e) {
     setStatus(e.message || String(e), true);

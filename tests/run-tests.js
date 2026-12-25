@@ -22,7 +22,7 @@ import {
   decodeTerrarium,
   sampleTileBilinear,
 } from '../js/elevation.js';
-import { generateLoops, loopToGpx } from '../js/loops.js';
+import { generateLoops, loopToGpx, selectLoops } from '../js/loops.js';
 import { buildFit } from './fit-builder.js';
 
 let passed = 0;
@@ -859,6 +859,62 @@ test('loopToGpx génère un GPX valide', () => {
   assert.ok(gpx.includes('<name>Ma &lt;boucle&gt;</name>'));
   assert.equal(gpx.match(/<trkpt /g).length, loops[0].coords.length);
   assert.ok(gpx.includes('<ele>'));
+});
+
+test('selectLoops : privilégie les boucles dans la tolérance', () => {
+  const mk = (minutes, id) => ({
+    minutes,
+    distanceKm: 5,
+    ascentM: 300,
+    trailRatio: 0.8,
+    edgeSet: new Set([id]),
+    coords: [],
+    elevations: [],
+    nodeIds: [],
+  });
+  const candidates = [mk(47, 'a'), mk(55, 'b'), mk(62, 'c'), mk(32, 'd')];
+  const picked = selectLoops(candidates, 60, 0.15, 4);
+  assert.deepEqual(picked.map((p) => p.minutes).sort((x, y) => x - y), [55, 62], 'seules les boucles dans 51-69 min sont retenues');
+  assert.ok(picked.every((p) => p.inTolerance));
+});
+
+test('selectLoops : sans boucle dans la tolérance, retourne les plus proches', () => {
+  const mk = (minutes, id) => ({
+    minutes,
+    distanceKm: 5,
+    ascentM: 300,
+    trailRatio: 0.8,
+    edgeSet: new Set([id]),
+    coords: [],
+    elevations: [],
+    nodeIds: [],
+  });
+  const candidates = [mk(32, 'a'), mk(47, 'b'), mk(50, 'c'), mk(80, 'd')];
+  const picked = selectLoops(candidates, 60, 0.15, 4);
+  assert.equal(picked.length, 4);
+  assert.equal(picked[0].minutes, 50, 'la plus proche de la cible en premier');
+  assert.ok(picked.every((p) => !p.inTolerance));
+});
+
+test('selectLoops : déduplique les boucles qui se recouvrent', () => {
+  const mk = (minutes, edges) => ({
+    minutes,
+    distanceKm: 5,
+    ascentM: 300,
+    trailRatio: 0.8,
+    edgeSet: new Set(edges),
+    coords: [],
+    elevations: [],
+    nodeIds: [],
+  });
+  const shared = ['e1', 'e2', 'e3', 'e4', 'e5'];
+  const candidates = [
+    mk(58, shared),
+    mk(59, [...shared, 'e6']), // recouvrement 5/6 > 0,6 -> écartée
+    mk(57, ['f1', 'f2', 'f3']),
+  ];
+  const picked = selectLoops(candidates, 60, 0.15, 4);
+  assert.equal(picked.length, 2, 'une seule des deux boucles quasi identiques');
 });
 
 test('generateLoops : départ fragmenté, resnapé sur le réseau principal (régression)', () => {

@@ -47,10 +47,10 @@ Réglages FC : FC max et FC seuil (LTHR) sont estimés automatiquement (LTHR = 8
 
 ## Génération des boucles
 
-1. Distance cible déduite du modèle (inversion de la formule avec le ratio D+/distance médian de vos activités) ; rayon de recherche Overpass = distance / 2,2 (800 m – 8 km) ; **si aucune boucle n'est trouvée, le rayon est automatiquement doublé** (jusqu'à 8 km).
+1. Distance cible déduite du modèle (inversion de la formule avec le ratio D+/distance médian de vos activités) ; rayon de recherche Overpass = distance / 2,2 (800 m – 8 km) ; **tant qu'aucune boucle n'est dans la tolérance de durée, le rayon est automatiquement augmenté** (×2 puis ×4, jusqu'à 8 km).
 2. Graphe : les ways OSM (`path`, `footway`, `track`, `trail`, `steps`, `pedestrian`, + petites routes en option) ; nœuds dédupliqués par coordonnée (~1 m) ; coût des routes pénalisé pour favoriser les sentiers. **Le départ est accroché au réseau principal dans un rayon de 500 m** (score = longueur du réseau − 2×distance) plutôt qu'au simple nœud le plus proche, qui peut appartenir à un fragment isolé de quelques mètres — cause fréquente du « aucune boucle trouvée ».
 3. Altitudes : **tuiles Terrarium AWS** (zoom 13, ~20 m/pixel, décodage bilinéaire via canvas dans le navigateur) en primaire — pas de quota ni de clé, quelques tuiles par génération ; repli sur les API Open-Meteo puis open-elevation (soumises à des quotas par IP, d'où le choix des tuiles en primaire) ; déduplication des points par clé de cache (4 décimales) ; cache `localStorage` (préfixe `tp_ele_v3_`) ; interpolation le long des ways pour combler les trous.
-4. 80 itérations : marche aléatoire sortante (préférence directionnelle et sentiers) jusqu'à 35-55 % de la distance cible, puis Dijkstra de retour au départ avec pénalité ×5 sur les arêtes de l'aller → boucle. Filtrage distance/durée, déduplication par recouvrement d'arêtes, top 4 par score.
+4. 80 itérations : marche aléatoire sortante (préférence directionnelle, sentiers et **éloignement du départ** pour des boucles plus longues) jusqu'à 25-55 % de la distance cible, puis Dijkstra de retour au départ avec pénalité ×5 sur les arêtes de l'aller → boucle. Filtrage distance (0,25–2,4× la cible). **Sélection : les boucles dans la tolérance de durée sont prioritaires** (score pondéré 3× l'écart de durée, puis sentier et D+) ; à défaut, les plus proches de la cible sont proposées avec le badge « proche de la cible » ; déduplication par recouvrement d'arêtes, top 4.
 
 ## Sources de données et quotas
 
@@ -97,7 +97,7 @@ npm test        # ou : node tests/run-tests.js
 
 ## Limites connues
 
-- Le graphe OSM ne connecte que les ways partageant un nœud exact : les croisements sans nœud commun ne sont pas empruntables.
+- Le graphe OSM ne connecte que les ways partageant un nœud exact : les croisements sans nœud commun ne sont pas empruntables et le réseau peut être très fragmenté. L'app compense en accrochant le départ au réseau principal proche (jusqu'à 500 m du clic, signalé à l'écran) et en élargissant automatiquement la zone de recherche, mais certains secteurs restent difficiles.
 - Le D+ des boucles vient des tuiles Terrarium (SRTM ~30 m) : moins précis qu'un altimètre barométrique, les petits dénivelés peuvent être lissés et le D+ sous-estimé. Comparez les premières estimations à vos ressentis.
 - Avec 2 activités seulement, la régression est exacte par construction mais fragile : importez 4-5 sorties variées par sport.
 - Les durées estimées sont des indications ; les quotas des APIs publiques peuvent limiter les générations dans une même journée.
