@@ -6,6 +6,7 @@ import { buildGraph, snapToNetwork } from './graph.js';
 import { fetchTrailWays } from './overpass.js';
 import { sampleElevations, assignElevations, interpolateElevations, makeCache } from './elevation.js';
 import { generateLoops, loopToGpx } from './loops.js';
+import { makeZoneCache } from './zone-cache.js';
 import { clamp, haversine, bearing } from './geo.js';
 
 const LS_ACTIVITIES = 'tp_activities_v1';
@@ -13,6 +14,7 @@ const LS_SETTINGS = 'tp_settings_v1';
 const LS_START = 'tp_start_v1';
 const LS_CALIBRATION = 'tp_calibration_v1';
 const LOOP_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231'];
+const zoneCache = makeZoneCache(localStorage);
 
 const state = {
   activities: load(LS_ACTIVITIES, []),
@@ -416,10 +418,22 @@ async function onGenerate() {
         setStatus(`Boucles trop éloignées de votre cible à ${(radii[attempt - 1] / 1000).toFixed(1)} km — élargissement à ${(radius / 1000).toFixed(1)} km…`);
       }
       await sleep(30);
+      let waysKey = null;
       const ways = await fetchTrailWays(state.start.lat, state.start.lon, radius, includeRoads, {
         onStatus: (msg) => setStatus(msg),
+        cache: zoneCache,
+        onWays: (key) => {
+          waysKey = key;
+        },
       });
-      const graph = buildGraph(ways);
+      let graph = waysKey ? zoneCache.getGraph(waysKey) : null;
+      if (graph) {
+        setStatus('Graphe des chemins récupéré depuis le cache…');
+        await sleep(30);
+      } else {
+        graph = buildGraph(ways);
+        if (waysKey) zoneCache.setGraph(waysKey, graph);
+      }
       const snap = snapToNetwork(graph, state.start.lat, state.start.lon, 500);
       if (!snap || snap.distance > 800) {
         throw new Error('Aucun chemin dans un rayon de 800 m autour de ce point. Changez de départ ou augmentez la durée cible.');
