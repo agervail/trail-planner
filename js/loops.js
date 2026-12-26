@@ -119,14 +119,24 @@ export function orientStartWithAscent(loop) {
   return loop;
 }
 
-export function selectLoops(candidates, targetMinutes, tolerance, maxLoops = 4) {
+export function selectLoops(candidates, targetMinutes, tolerance, maxLoops = 4, constraints = null) {
   const delta = (c) => Math.abs(c.minutes - targetMinutes) / targetMinutes;
   const score = (c) =>
     3 * (1 - Math.min(delta(c), 1)) +
     0.5 * (c.trailRatio || 0) +
     0.3 * Math.min((c.ascentM || 0) / 400, 1);
-  const inTol = candidates.filter((c) => delta(c) <= tolerance);
-  const pool = (inTol.length ? inTol : candidates).slice().sort((a, b) => score(b) - score(a));
+  const passes = (c) => {
+    if (!constraints) return true;
+    if (constraints.maxAscentM != null && (c.ascentM || 0) > constraints.maxAscentM) return false;
+    if (constraints.minTrailRatio != null && (c.trailRatio || 0) < constraints.minTrailRatio) return false;
+    if (constraints.maxDurationDelta != null && delta(c) > constraints.maxDurationDelta) return false;
+    return true;
+  };
+  const filtered = candidates.filter(passes);
+  const relaxed = !!constraints && filtered.length === 0 && candidates.length > 0;
+  const pool0 = relaxed ? candidates : filtered;
+  const inTol = pool0.filter((c) => delta(c) <= tolerance);
+  const pool = (inTol.length ? inTol : pool0).slice().sort((a, b) => score(b) - score(a));
   const picked = [];
   for (const c of pool) {
     if (picked.length >= maxLoops) break;
@@ -140,7 +150,11 @@ export function selectLoops(candidates, targetMinutes, tolerance, maxLoops = 4) 
     };
     if (picked.every((p) => overlap(p) < 0.6)) picked.push(c);
   }
-  return picked.map((c) => ({ ...c, inTolerance: delta(c) <= tolerance }));
+  return picked.map((c) => ({
+    ...c,
+    inTolerance: delta(c) <= tolerance,
+    constraintsRelaxed: relaxed,
+  }));
 }
 
 export function generateLoops(options) {
@@ -155,6 +169,7 @@ export function generateLoops(options) {
     seed = null,
     iterations = 80,
     maxLoops = 4,
+    constraints = null,
   } = options;
   const rng = mulberry32(seed === null ? Math.floor(Math.random() * 2 ** 31) : seed);
   const dTarget = expectedDistanceKm(model, targetMinutes / 60, effortIF, ascentRatio);
@@ -168,7 +183,7 @@ export function generateLoops(options) {
     const c = attemptLoop(graph, startId, dTarget, rng, model, effortIF, distFromStart);
     if (c) candidates.push(c);
   }
-  return selectLoops(candidates, targetMinutes, tolerance, maxLoops);
+  return selectLoops(candidates, targetMinutes, tolerance, maxLoops, constraints);
 }
 
 export function loopToGpx(loop, name) {

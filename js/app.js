@@ -538,6 +538,22 @@ async function onGenerate() {
   const tolerance = clamp((parseInt($('input-tolerance').value, 10) || 15) / 100, 0.05, 0.5);
   const effortIF = parseFloat($('input-effort').value);
   const includeRoads = $('input-roads').checked;
+  const maxAscentRaw = parseInt($('input-max-ascent').value, 10);
+  const minTrailRaw = parseFloat($('input-min-trail').value);
+  const maxDeltaRaw = parseFloat($('input-max-delta').value);
+  const constraints = {
+    maxAscentM: isFinite(maxAscentRaw) && maxAscentRaw > 0 ? maxAscentRaw : null,
+    minTrailRatio: isFinite(minTrailRaw) && minTrailRaw > 0 ? clamp(minTrailRaw, 0, 100) / 100 : null,
+    maxDurationDelta: isFinite(maxDeltaRaw) && maxDeltaRaw > 0 ? clamp(maxDeltaRaw, 1, 200) / 100 : null,
+  };
+  const hasConstraints =
+    constraints.maxAscentM != null ||
+    constraints.minTrailRatio != null ||
+    constraints.maxDurationDelta != null;
+  const excludedTypes = new Set();
+  if ($('exclude-steps').checked) excludedTypes.add('steps');
+  if ($('exclude-pedestrian').checked) excludedTypes.add('pedestrian');
+  if ($('exclude-track').checked) excludedTypes.add('track');
   const model = state.model;
   btn.disabled = true;
   try {
@@ -564,13 +580,17 @@ async function onGenerate() {
           waysKey = key;
         },
       });
-      let graph = waysKey ? zoneCache.getGraph(waysKey) : null;
+      const scopedWays = excludedTypes.size
+        ? ways.filter((w) => !excludedTypes.has((w.tags || {}).highway))
+        : ways;
+      const graphKey = waysKey ? waysKey + '|' + [...excludedTypes].sort().join(',') : null;
+      let graph = graphKey ? zoneCache.getGraph(graphKey) : null;
       if (graph) {
         setStatus('Graphe des chemins récupéré depuis le cache…');
         await sleep(30);
       } else {
-        graph = buildGraph(ways);
-        if (waysKey) zoneCache.setGraph(waysKey, graph);
+        graph = buildGraph(scopedWays);
+        if (graphKey) zoneCache.setGraph(graphKey, graph);
       }
       const snap = snapToNetwork(graph, state.start.lat, state.start.lon, 500);
       if (!snap || snap.distance > 800) {
@@ -588,7 +608,7 @@ async function onGenerate() {
         onStatus: (msg) => setStatus(msg),
       });
       assignElevations(graph, elevations);
-      interpolateElevations(graph, ways);
+      interpolateElevations(graph, scopedWays);
       setStatus('Calcul des boucles…');
       await sleep(30);
       const loops = generateLoops({
@@ -599,6 +619,7 @@ async function onGenerate() {
         tolerance,
         effortIF: model.hrNormalized ? effortIF : null,
         ascentRatio,
+        constraints: hasConstraints ? constraints : null,
       });
       const delta = loops.length
         ? Math.min(...loops.map((l) => Math.abs(l.minutes - targetMinutes) / targetMinutes))
@@ -613,7 +634,9 @@ async function onGenerate() {
     renderLoops();
     drawLoops();
     if (!bestLoops.length) {
-      setStatus('Aucune boucle trouvée, même en élargissant la zone. Essayez une autre durée ou un autre départ, ou cochez « Autoriser les petites routes ».', true);
+      setStatus('Aucune boucle trouvée, même en élargissant la zone. Essayez une autre durée ou un autre départ, assouplissez les contraintes ou cochez « Autoriser les petites routes ».', true);
+    } else if (bestLoops.some((l) => l.constraintsRelaxed)) {
+      setStatus(`${bestLoops.length} boucle(s) suggérée(s), mais aucune ne respecte toutes vos contraintes — sélection assouplie.`, true);
     } else if (bestDelta > tolerance) {
       setStatus(`${bestLoops.length} boucle(s) suggérée(s), mais aucune dans la tolérance de ${Math.round(tolerance * 100)} % — les durées restent indicatives.`, true);
     } else {

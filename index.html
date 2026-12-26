@@ -46,6 +46,27 @@
           </select>
         </label>
         <label class="checkbox"><input id="input-roads" type="checkbox"> Autoriser les petites routes</label>
+        <details class="constraints">
+          <summary>Contraintes avancées</summary>
+          <div class="row">
+            <label>D+ max (m)
+              <input id="input-max-ascent" type="number" min="0" max="5000" step="50" placeholder="sans limite">
+            </label>
+            <label>Sentier min (%)
+              <input id="input-min-trail" type="number" min="0" max="100" step="5" placeholder="0">
+            </label>
+          </div>
+          <label>Écart max à la durée cible (%)
+            <input id="input-max-delta" type="number" min="5" max="100" step="5" placeholder="sans limite">
+          </label>
+          <fieldset class="exclude-types">
+            <legend>Exclure des types de voies</legend>
+            <label class="checkbox"><input id="exclude-steps" type="checkbox"> Escaliers</label>
+            <label class="checkbox"><input id="exclude-pedestrian" type="checkbox"> Rues piétonnes</label>
+            <label class="checkbox"><input id="exclude-track" type="checkbox"> Pistes carrossables</label>
+          </fieldset>
+          <p class="muted small">Si aucune boucle ne respecte toutes les contraintes, la sélection est assouplie et vous en êtes averti.</p>
+        </details>
         <button id="btn-generate" type="button" class="primary">Générer des boucles</button>
         <p id="status" class="status"></p>
       </section>

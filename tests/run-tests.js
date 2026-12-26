@@ -1104,6 +1104,74 @@ test('selectLoops : déduplique les boucles qui se recouvrent', () => {
   assert.equal(picked.length, 2, 'une seule des deux boucles quasi identiques');
 });
 
+test('selectLoops : contrainte de D+ maximal', () => {
+  const mk = (minutes, ascentM, id) => ({
+    minutes,
+    distanceKm: 5,
+    ascentM,
+    trailRatio: 0.8,
+    edgeSet: new Set([id]),
+    coords: [],
+    elevations: [],
+    nodeIds: [],
+  });
+  const candidates = [mk(58, 150, 'a'), mk(59, 400, 'b'), mk(57, 900, 'c')];
+  const picked = selectLoops(candidates, 60, 0.15, 4, { maxAscentM: 500 });
+  assert.deepEqual(picked.map((p) => p.ascentM).sort((x, y) => x - y), [150, 400]);
+  assert.ok(picked.every((p) => !p.constraintsRelaxed));
+});
+
+test('selectLoops : contrainte de part de sentier minimale', () => {
+  const mk = (minutes, trailRatio, id) => ({
+    minutes,
+    distanceKm: 5,
+    ascentM: 300,
+    trailRatio,
+    edgeSet: new Set([id]),
+    coords: [],
+    elevations: [],
+    nodeIds: [],
+  });
+  const candidates = [mk(58, 0.9, 'a'), mk(59, 0.4, 'b'), mk(57, 0.7, 'c')];
+  const picked = selectLoops(candidates, 60, 0.15, 4, { minTrailRatio: 0.6 });
+  assert.deepEqual(picked.map((p) => p.trailRatio).sort((x, y) => x - y), [0.7, 0.9]);
+});
+
+test('selectLoops : contrainte d\'écart maximal à la durée cible', () => {
+  const mk = (minutes, id) => ({
+    minutes,
+    distanceKm: 5,
+    ascentM: 300,
+    trailRatio: 0.8,
+    edgeSet: new Set([id]),
+    coords: [],
+    elevations: [],
+    nodeIds: [],
+  });
+  const candidates = [mk(58, 'a'), mk(75, 'b'), mk(40, 'c')];
+  const picked = selectLoops(candidates, 60, 0.5, 4, { maxDurationDelta: 0.1 });
+  assert.deepEqual(picked.map((p) => p.minutes), [58], 'seule la boucle à moins de 10 % de la cible');
+});
+
+test('selectLoops : contraintes impossibles, sélection assouplie et signalée', () => {
+  const mk = (minutes, id) => ({
+    minutes,
+    distanceKm: 5,
+    ascentM: 300,
+    trailRatio: 0.8,
+    edgeSet: new Set([id]),
+    coords: [],
+    elevations: [],
+    nodeIds: [],
+  });
+  const candidates = [mk(58, 'a'), mk(59, 'b')];
+  const picked = selectLoops(candidates, 60, 0.15, 4, { maxAscentM: 50 });
+  assert.equal(picked.length, 2, 'repli sur les candidats sans contrainte');
+  assert.ok(picked.every((p) => p.constraintsRelaxed), 'relâchement signalé');
+  const none = selectLoops([], 60, 0.15, 4, { maxAscentM: 50 });
+  assert.equal(none.length, 0, 'aucun candidat : tableau vide');
+});
+
 test('generateLoops : départ fragmenté, resnapé sur le réseau principal (régression)', () => {
   const ways = [
     { tags: { highway: 'path' }, geometry: [{ lat: 45.0004, lon: 6.0 }, { lat: 45.0004, lon: 6.0005 }] },
