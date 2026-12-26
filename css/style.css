@@ -140,6 +140,18 @@ table.activities button { padding: 2px 6px; font-size: 12px; }
 .settings { margin-top: 10px; font-size: 13px; }
 .settings summary { cursor: pointer; color: var(--muted); }
 
+.constraints { margin-top: 10px; font-size: 13px; }
+.constraints summary { cursor: pointer; color: var(--muted); }
+.constraints[open] summary { margin-bottom: 6px; }
+.exclude-types {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin: 8px 0 0;
+  padding: 6px 10px 8px;
+}
+.exclude-types legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+.exclude-types label { margin: 4px 0; }
+
 #calibration-details > summary {
   cursor: pointer;
   list-style: none;
