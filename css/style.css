@@ -177,6 +177,18 @@ table.activities button { padding: 2px 6px; font-size: 12px; }
 .loop .loop-stats { font-size: 13px; margin: 6px 0; }
 .loop .loop-actions { display: flex; gap: 8px; }
 .loop .loop-actions button { font-size: 12px; padding: 4px 10px; }
+.loop .loop-profile { margin: 8px 0 6px; }
+.loop .profile-canvas {
+  display: block;
+  width: 100%;
+  height: 90px;
+  cursor: crosshair;
+  touch-action: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #fafbfc;
+}
+.loop .profile-readout { min-height: 14px; margin-top: 3px; }
 
 code { background: #edf2f7; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
 

@@ -24,6 +24,7 @@ import {
   sampleTileBilinear,
 } from '../js/elevation.js';
 import { generateLoops, loopToGpx, selectLoops, orientStartWithAscent } from '../js/loops.js';
+import { computeLoopProfile, sampleLoopProfile, slopeColor } from '../js/loop-profile.js';
 import { buildFit } from './fit-builder.js';
 
 let passed = 0;
@@ -1134,6 +1135,92 @@ test('generateLoops : départ fragmenté, resnapé sur le réseau principal (ré
     iterations: 200,
   });
   assert.ok(loops.length >= 1, 'depuis le réseau principal, des boucles sont trouvées');
+});
+
+console.log('--- loop profile ---');
+test('computeLoopProfile : distances cumulées, D+/D− et pente max', () => {
+  const d = haversine(45, 6, 45, 6.001);
+  const loop = {
+    coords: [
+      [45, 6],
+      [45, 6.001],
+      [45, 6.002],
+    ],
+    elevations: [100, 110, 105],
+  };
+  const p = computeLoopProfile(loop);
+  assert.ok(p);
+  approx(p.totalKm, (2 * d) / 1000, 1e-9, 'distance totale');
+  assert.equal(p.gainM, 10);
+  assert.equal(p.lossM, 5);
+  assert.equal(p.minEle, 100);
+  assert.equal(p.maxEle, 110);
+  assert.equal(p.slopes.length, 2);
+  approx(p.slopes[0], (10 / d) * 100, 1e-6, 'pente segment 1');
+  approx(p.slopes[1], (-5 / d) * 100, 1e-6, 'pente segment 2');
+  approx(p.maxSlopePct, (10 / d) * 100, 1e-6, 'pente max');
+});
+
+test('computeLoopProfile : altitudes nulles comblées et boucles invalides', () => {
+  const p = computeLoopProfile({
+    coords: [
+      [45, 6],
+      [45, 6.001],
+      [45, 6.002],
+    ],
+    elevations: [null, 100, null],
+  });
+  assert.ok(p);
+  assert.deepEqual(
+    p.points.map((x) => x.ele),
+    [100, 100, 100]
+  );
+  assert.equal(p.gainM, 0);
+  assert.equal(computeLoopProfile({ coords: [], elevations: [] }), null);
+  assert.equal(computeLoopProfile({ coords: [[45, 6]], elevations: [100] }), null);
+  assert.equal(
+    computeLoopProfile({ coords: [[45, 6], [45, 6.001]], elevations: [null, null] }),
+    null
+  );
+});
+
+test('sampleLoopProfile : interpolation, pente courante et bornage', () => {
+  const d = haversine(45, 6, 45, 6.001);
+  const p = computeLoopProfile({
+    coords: [
+      [45, 6],
+      [45, 6.001],
+      [45, 6.002],
+    ],
+    elevations: [100, 110, 105],
+  });
+  const kmMid = d / 1000;
+  const start = sampleLoopProfile(p, 0);
+  assert.equal(start.km, 0);
+  assert.equal(start.ele, 100);
+  assert.equal(start.slopePct, 0);
+  const mid = sampleLoopProfile(p, kmMid);
+  approx(mid.ele, 110, 1e-9, 'altitude au point milieu');
+  approx(mid.lon, 6.001, 1e-9, 'longitude milieu');
+  const between = sampleLoopProfile(p, 1.5 * kmMid);
+  approx(between.ele, 107.5, 1e-9, 'interpolation entre deux points');
+  approx(between.lon, 6.0015, 1e-9, 'longitude interpolée');
+  approx(between.slopePct, (-5 / d) * 100, 1e-6, 'pente du segment courant');
+  const end = sampleLoopProfile(p, 999);
+  approx(end.km, p.totalKm, 1e-12, 'borné à la fin');
+  approx(end.ele, 105, 1e-9, 'altitude finale');
+  const before = sampleLoopProfile(p, -5);
+  assert.equal(before.km, 0);
+  assert.equal(before.ele, 100);
+});
+
+test('slopeColor : seuils de pente', () => {
+  assert.equal(slopeColor(-6), '#2b6cb0');
+  assert.equal(slopeColor(-2), '#63b3ed');
+  assert.equal(slopeColor(0), '#2f855a');
+  assert.equal(slopeColor(2), '#d69e2e');
+  assert.equal(slopeColor(5), '#dd6b20');
+  assert.equal(slopeColor(10), '#c53030');
 });
 
 console.log(`\n${passed} tests réussis, ${failed} échoués`);

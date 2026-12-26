@@ -6,6 +6,7 @@ import { buildGraph, snapToNetwork } from './graph.js';
 import { fetchTrailWays } from './overpass.js';
 import { sampleElevations, assignElevations, interpolateElevations, makeCache } from './elevation.js';
 import { generateLoops, loopToGpx } from './loops.js';
+import { computeLoopProfile, sampleLoopProfile, slopeColor } from './loop-profile.js';
 import { makeZoneCache } from './zone-cache.js';
 import { clamp, haversine, bearing } from './geo.js';
 
@@ -26,6 +27,7 @@ const state = {
   map: null,
   startMarker: null,
   loopLayers: [],
+  profileMarker: null,
 };
 
 function load(key, fallback) {
@@ -121,6 +123,7 @@ function clearLoops() {
   state.loops = [];
   state.loopLayers.forEach((l) => l.remove());
   state.loopLayers = [];
+  hideProfileMarker();
   $('results-card').hidden = true;
   $('results').innerHTML = '';
 }
@@ -270,12 +273,15 @@ function renderLoops() {
     card.hidden = true;
     return;
   }
+  hideProfileMarker();
   const m = state.model;
   const effortIF = parseFloat($('input-effort').value);
   el.innerHTML = state.loops
     .map((loop, i) => {
       const color = LOOP_COLORS[i % LOOP_COLORS.length];
       const hr = m.hrNormalized ? Math.round(effortIF * m.lthr) + ' bpm estimés' : null;
+      const profile = computeLoopProfile(loop);
+      const hasProfile = profile && profile.totalKm > 0;
       return `<div class="loop${loop.hidden ? ' loop-hidden' : ''}" style="border-left-color:${color}" data-idx="${i}">
         <div class="loop-head">
           <strong>Boucle ${i + 1}</strong>
@@ -284,8 +290,12 @@ function renderLoops() {
         <div class="loop-stats">
           ${fmtKm(loop.distanceKm)} · D+ ${loop.ascentM} m · <strong>${fmtDuration(loop.minutes)}</strong>
           ${hr ? ' · FC ' + hr : ''}<br>
-          <span class="muted small">${Math.round(loop.trailRatio * 100)} % de sentier</span>
+          <span class="muted small">${Math.round(loop.trailRatio * 100)} % de sentier${hasProfile ? ' · D− ' + profile.lossM + ' m · pente max ' + Math.round(profile.maxSlopePct) + ' %' : ''}</span>
         </div>
+        ${hasProfile ? `<div class="loop-profile">
+          <canvas class="profile-canvas" data-idx="${i}"></canvas>
+          <div class="profile-readout muted small" data-idx="${i}">Survolez le profil (couleur = pente) : le curseur se déplace sur la carte.</div>
+        </div>` : ''}
         <div class="loop-actions">
           <button class="view-btn" type="button">Voir sur la carte</button>
           <button class="toggle-btn" type="button">${loop.hidden ? 'Afficher' : 'Masquer'}</button>
@@ -313,6 +323,134 @@ function renderLoops() {
       download(name.replace(/[^\w\-]+/g, '_') + '.gpx', loopToGpx(loop, name));
     });
   });
+  el.querySelectorAll('.profile-canvas').forEach((canvas) => {
+    const idx = parseInt(canvas.getAttribute('data-idx'), 10);
+    const profile = computeLoopProfile(state.loops[idx]);
+    if (!profile || !(profile.totalKm > 0)) return;
+    const color = LOOP_COLORS[idx % LOOP_COLORS.length];
+    const readout = el.querySelector('.profile-readout[data-idx="' + idx + '"]');
+    const defaultText = readout.textContent;
+    drawProfile(canvas, profile, color, null);
+    const onMove = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const km = clamp(profileKmAt(profile, e.clientX - rect.left, rect.width), 0, profile.totalKm);
+      const s = sampleLoopProfile(profile, km);
+      drawProfile(canvas, profile, color, s.km);
+      const sign = s.slopePct >= 0 ? '+' : '−';
+      readout.textContent =
+        s.km.toFixed(2).replace('.', ',') +
+        ' km / ' +
+        fmtKm(profile.totalKm) +
+        ' · ' +
+        Math.round(s.ele) +
+        ' m · pente ' +
+        sign +
+        Math.abs(s.slopePct).toFixed(1).replace('.', ',') +
+        ' %';
+      showProfileMarker(s, color);
+    };
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerdown', onMove);
+    canvas.addEventListener('pointerleave', () => {
+      drawProfile(canvas, profile, color, null);
+      readout.textContent = defaultText;
+      hideProfileMarker();
+    });
+  });
+}
+
+const PROFILE_PAD = { l: 32, r: 6, t: 6, b: 14 };
+const PROFILE_H = 90;
+
+function profileKmAt(profile, x, w) {
+  const plotW = w - PROFILE_PAD.l - PROFILE_PAD.r;
+  return ((x - PROFILE_PAD.l) / plotW) * profile.totalKm;
+}
+
+function drawProfile(canvas, profile, color, cursorKm) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 300;
+  const h = PROFILE_H;
+  const pw = Math.round(w * dpr);
+  const ph = Math.round(h * dpr);
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const plotW = w - PROFILE_PAD.l - PROFILE_PAD.r;
+  const plotH = h - PROFILE_PAD.t - PROFILE_PAD.b;
+  const eleSpan = Math.max(profile.maxEle - profile.minEle, 10);
+  const xOf = (km) => PROFILE_PAD.l + (km / profile.totalKm) * plotW;
+  const yOf = (ele) => PROFILE_PAD.t + plotH - ((ele - profile.minEle) / eleSpan) * plotH;
+  ctx.beginPath();
+  profile.points.forEach((p, i) => {
+    if (i) ctx.lineTo(xOf(p.km), yOf(p.ele));
+    else ctx.moveTo(xOf(p.km), yOf(p.ele));
+  });
+  ctx.lineTo(xOf(profile.totalKm), PROFILE_PAD.t + plotH);
+  ctx.lineTo(xOf(0), PROFILE_PAD.t + plotH);
+  ctx.closePath();
+  ctx.fillStyle = color + '1f';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  for (let i = 1; i < profile.points.length; i++) {
+    const a = profile.points[i - 1];
+    const b = profile.points[i];
+    ctx.beginPath();
+    ctx.moveTo(xOf(a.km), yOf(a.ele));
+    ctx.lineTo(xOf(b.km), yOf(b.ele));
+    ctx.strokeStyle = slopeColor(profile.slopes[i - 1]);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#6b7280';
+  ctx.font = '9px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(Math.round(profile.maxEle) + ' m', 2, PROFILE_PAD.t + 8);
+  ctx.fillText(Math.round(profile.minEle) + ' m', 2, PROFILE_PAD.t + plotH);
+  ctx.fillText('0', PROFILE_PAD.l, h - 3);
+  ctx.textAlign = 'right';
+  ctx.fillText(fmtKm(profile.totalKm), w - PROFILE_PAD.r, h - 3);
+  if (cursorKm != null) {
+    const s = sampleLoopProfile(profile, cursorKm);
+    const x = xOf(s.km);
+    const y = yOf(s.ele);
+    ctx.strokeStyle = '#1f2933';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, PROFILE_PAD.t);
+    ctx.lineTo(x, PROFILE_PAD.t + plotH);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+}
+
+function showProfileMarker(sample, color) {
+  if (!state.profileMarker) {
+    state.profileMarker = L.circleMarker([sample.lat, sample.lon], {
+      radius: 7,
+      weight: 2,
+      color: '#ffffff',
+      fillOpacity: 1,
+      zIndexOffset: 1000,
+    });
+  }
+  state.profileMarker.setLatLng([sample.lat, sample.lon]);
+  state.profileMarker.setStyle({ fillColor: color });
+  if (!state.map.hasLayer(state.profileMarker)) state.profileMarker.addTo(state.map);
+  state.profileMarker.bringToFront();
+}
+
+function hideProfileMarker() {
+  if (state.profileMarker) state.profileMarker.remove();
 }
 
 function setLoopVisible(idx, visible) {
