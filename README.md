@@ -15,6 +15,7 @@ Site **100 % statique** (HTML + modules ES JavaScript, Leaflet via CDN) : aucun 
 - **Génération de boucles** : graphe des chemins OpenStreetMap autour du point de départ (API Overpass), altitudes SRTM 30 m (OpenTopoData, mises en cache), puis recherche randomisée de boucles (marche aléatoire sortante + retour par Dijkstra pénalisant le chemin aller) ; 3-4 suggestions diverses, notées par adéquation à la durée cible, part de sentier et dénivelé.
 - **Cache local des chemins et du graphe** : les chemins Overpass sont stockés dans le `localStorage` (validité 7 jours) par zone géographique et par option « petites routes » ; une zone en cache plus large couvre les demandes plus petites autour du même départ, et le graphe construit est conservé en mémoire pour la session. Les régénérations autour du même départ ne sollicitent plus les instances Overpass.
 - **Visualisation carte** (fond OSM ou relief OpenTopoMap) et **export GPX** de chaque boucle. Chaque boucle est **orientée pour commencer par la montée** et affiche des **flèches de sens de parcours** ; un bouton **Masquer/Afficher** par boucle permet de n'en montrer qu'une pour comparer les superpositions. Un clic sur la carte déplace le départ **sans effacer** les suggestions affichées.
+- **Profil altimétrique interactif** : chaque boucle affiche son profil distance × altitude, coloré par pente (bleu = descente, vert = plat, jaune/orange/rouge = montée de plus en plus raide), avec D− et pente maximale. Survoler (ou toucher) le profil déplace un **curseur synchronisé sur la carte** et affiche distance parcourue, altitude et pente instantanées — pour repérer concrètement où se trouvent les difficultés.
 
 ## Mise en ligne (GitHub Pages)
 
@@ -87,6 +88,7 @@ js/overpass.js        requête et récupération des ways OSM
 js/zone-cache.js      cache local des ways Overpass (localStorage, TTL 7 j) et du graphe (mémoire)
 js/elevation.js       altitude : tuiles Terrarium (maths, décodage, bilinéaire) + API de secours, cache, interpolation
 js/loops.js           génération de boucles, export GPX
+js/loop-profile.js    profil altimétrique des boucles (distances cumulées, D+/D−, pentes, échantillonnage)
 js/app.js             interface et carte Leaflet
 tests/                suite Node (parseurs, modèle, graphe, boucles, APIs simulées)
 ```
