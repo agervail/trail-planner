@@ -1,3 +1,5 @@
+import { zoneKey } from './zone-cache.js';
+
 export function buildOverpassQuery(lat, lon, radius, includeRoads) {
   const around = `(around:${Math.round(radius)},${lat.toFixed(6)},${lon.toFixed(6)})`;
   const paths = `way["highway"~"^(path|footway|track|trail|steps|pedestrian)$"]${around};`;
@@ -105,6 +107,8 @@ export async function fetchTrailWays(lat, lon, radius, includeRoads, fetchFn = f
     onStatus = null,
     sleepFn = sleep,
     requestTimeoutMs = REQUEST_TIMEOUT_MS,
+    cache = null,
+    onWays = null,
   } = options;
 
   const configs = [];
@@ -127,11 +131,26 @@ export async function fetchTrailWays(lat, lon, radius, includeRoads, fetchFn = f
   let outcome = { error: new Error('erreur inconnue'), retriable: false };
   for (const cfg of configs) {
     if (cfg.label && onStatus) onStatus(cfg.label);
+    if (cache) {
+      const hit = cache.findWays(lat, lon, cfg.radius, cfg.roads);
+      if (hit) {
+        if (onStatus) onStatus('Chemins récupérés depuis le cache local (aucun appel Overpass).');
+        if (onWays) onWays(hit.key);
+        return hit.ways;
+      }
+    }
     const query = buildOverpassQuery(lat, lon, cfg.radius, cfg.roads);
     const rounds = cfg.last ? 0 : retries;
     for (let round = 0; round <= rounds; round++) {
       outcome = await tryEndpoints(query, fetchFn, requestTimeoutMs);
-      if (outcome.ways) return outcome.ways;
+      if (outcome.ways) {
+        if (cache) {
+          const key = zoneKey(lat, lon, cfg.radius, cfg.roads);
+          cache.putWays(key, outcome.ways);
+          if (onWays) onWays(key);
+        }
+        return outcome.ways;
+      }
       if (!outcome.retriable) break;
       if (round < rounds) {
         if (onStatus) {

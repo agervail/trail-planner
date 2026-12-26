@@ -13,6 +13,7 @@ Site **100 % statique** (HTML + modules ES JavaScript, Leaflet via CDN) : aucun 
   - **détection de valeurs aberrantes** robuste (médiane/MAD, deux passes) ;
   - repli sur une règle de **Naismith** par sport tant que vous n'avez pas importé au moins 2 activités du sport choisi.
 - **Génération de boucles** : graphe des chemins OpenStreetMap autour du point de départ (API Overpass), altitudes SRTM 30 m (OpenTopoData, mises en cache), puis recherche randomisée de boucles (marche aléatoire sortante + retour par Dijkstra pénalisant le chemin aller) ; 3-4 suggestions diverses, notées par adéquation à la durée cible, part de sentier et dénivelé.
+- **Cache local des chemins et du graphe** : les chemins Overpass sont stockés dans le `localStorage` (validité 7 jours) par zone géographique et par option « petites routes » ; une zone en cache plus large couvre les demandes plus petites autour du même départ, et le graphe construit est conservé en mémoire pour la session. Les régénérations autour du même départ ne sollicitent plus les instances Overpass.
 - **Visualisation carte** (fond OSM ou relief OpenTopoMap) et **export GPX** de chaque boucle. Chaque boucle est **orientée pour commencer par la montée** et affiche des **flèches de sens de parcours** ; un bouton **Masquer/Afficher** par boucle permet de n'en montrer qu'une pour comparer les superpositions. Un clic sur la carte déplace le départ **sans effacer** les suggestions affichées.
 
 ## Mise en ligne (GitHub Pages)
@@ -33,7 +34,7 @@ python3 -m http.server 8000
 1. **Calibration** : importez vos traces GPX/FIT dans la section « Calibration ». Le modèle se recalcule automatiquement ; vérifiez le sport détecté de chaque activité (une sortie VTT ne doit pas calibrer un modèle de course à pied).
 2. **Point de départ** : cliquez sur la carte (ou « Ma position »).
 3. **Sortie souhaitée** : sport, durée cible, tolérance, effort, petites routes autorisées ou non.
-4. **Générer des boucles** : patientez pendant le téléchargement des chemins puis des altitudes (la première génération est la plus longue ; les altitudes sont ensuite en cache). Cliquez sur « Voir sur la carte » ou « Exporter GPX ».
+4. **Générer des boucles** : patientez pendant le téléchargement des chemins puis des altitudes (la première génération est la plus longue ; chemins et altitudes sont ensuite en cache). Cliquez sur « Voir sur la carte » ou « Exporter GPX ».
 
 Réglages FC : FC max et FC seuil (LTHR) sont estimés automatiquement (LTHR = 87 % de la FC max observée) et modifiables dans « Réglages fréquence cardiaque ».
 
@@ -56,15 +57,15 @@ Réglages FC : FC max et FC seuil (LTHR) sont estimés automatiquement (LTHR = 8
 
 | Service | Usage | Limites publiques |
 |---|---|---|
-| Overpass API (5 instances : `overpass-api.de`, `kumi.systems`, `private.coffee`, `z` et `lz4.overpass-api.de`) | chemins OSM | retries temporisés sur 429/502/503/504, timeout client 35 s, repli sans petites routes puis zone réduite (−40 %), messages d'erreur explicites |
+| Overpass API (5 instances : `overpass-api.de`, `kumi.systems`, `private.coffee`, `z` et `lz4.overpass-api.de`) | chemins OSM | retries temporisés sur 429/502/503/504, timeout client 35 s, repli sans petites routes puis zone réduite (−40 %), messages d'erreur explicites, ways mis en cache local (7 jours) par zone et option « petites routes » |
 | Tuiles terrain AWS `elevation-tiles-prod` (Terrarium, SRTM ~30 m), secours Open-Meteo Elevation (DEM 90 m) puis open-elevation | altitudes | S3/CloudFront **sans quota ni clé**, CORS ouvert ; décodage canvas dans le navigateur ; repli automatique entre sources ; cache local |
 | Tuiles OpenStreetMap / OpenTopoMap | fond de carte | usage modéré |
 
-Le cache d'altitudes dans le navigateur réduit fortement les appels lors des générations suivantes dans la même zone.
+Le cache d'altitudes et le cache des chemins Overpass (7 jours, par zone et par option « petites routes ») dans le navigateur réduisent fortement les appels lors des générations suivantes dans la même zone.
 
 ## Confidentialité
 
-- Activités, réglages et cache d'altitudes : `localStorage` de votre navigateur uniquement.
+- Activités, réglages, caches d'altitudes et de chemins : `localStorage` de votre navigateur uniquement.
 - Les requêtes Overpass/OpenTopoData ne contiennent que des coordonnées de zone, jamais vos traces.
 - **Ne committez pas vos traces GPX/FIT dans ce dépôt** (elles révèlent votre domicile et vos données de santé), surtout si le dépôt est public.
 
@@ -83,6 +84,7 @@ js/activity.js        statistiques d'activité, détection du sport, presets Nai
 js/model.js           régression NNLS, normalisation FC, outliers MAD, prédiction
 js/graph.js           graphe, Dijkstra (tas binaire), nœud le plus proche
 js/overpass.js        requête et récupération des ways OSM
+js/zone-cache.js      cache local des ways Overpass (localStorage, TTL 7 j) et du graphe (mémoire)
 js/elevation.js       altitude : tuiles Terrarium (maths, décodage, bilinéaire) + API de secours, cache, interpolation
 js/loops.js           génération de boucles, export GPX
 js/app.js             interface et carte Leaflet

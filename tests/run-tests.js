@@ -13,6 +13,7 @@ import {
 } from '../js/model.js';
 import { buildGraph, dijkstra, nearestNode, snapToNetwork, networkComponents, surfaceFactor } from '../js/graph.js';
 import { buildOverpassQuery, fetchTrailWays } from '../js/overpass.js';
+import { makeZoneCache, zoneKey } from '../js/zone-cache.js';
 import {
   sampleElevations,
   sampleElevationsTerrarium,
@@ -546,12 +547,150 @@ await testAsync('fetchTrailWays : erreur non retransmissible sans retry (forme o
   assert.equal(calls, 5, 'aucun retry sur HTTP 400');
 });
 
+console.log('--- zone-cache ---');
+test('zoneKey : format stable par zone et option routes', () => {
+  assert.equal(zoneKey(45.1234, 6.5678, 1500, false), '45.123_6.568_1500_0');
+  assert.equal(zoneKey(45.1234, 6.5678, 1500, true), '45.123_6.568_1500_1');
+});
+
+test('zone-cache : findWays exact, recouvrement par zone plus large, option routes', () => {
+  const cache = makeZoneCache(fakeStorage());
+  const ways = [{ tags: { highway: 'path' }, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] }];
+  cache.putWays(zoneKey(45, 6, 4000, false), ways);
+  const exact = cache.findWays(45, 6, 4000, false);
+  assert.ok(exact, 'clé exacte trouvée');
+  assert.deepEqual(exact.ways, ways);
+  const covering = cache.findWays(45, 6, 2000, false);
+  assert.ok(covering, 'une zone plus large couvre une demande plus petite');
+  assert.equal(covering.key, zoneKey(45, 6, 4000, false));
+  assert.equal(cache.findWays(45, 6, 2000, true), null, 'option routes différente : pas de recouvrement');
+  assert.equal(cache.findWays(45.01, 6, 2000, false), null, 'autre cellule : pas de recouvrement');
+  assert.equal(cache.findWays(45, 6, 5000, false), null, 'demande plus grande que la zone en cache');
+});
+
+test('zone-cache : expiration après TTL', () => {
+  let t = 1000000;
+  const storage = fakeStorage();
+  const cache = makeZoneCache(storage, { ttlMs: 1000, now: () => t });
+  const key = zoneKey(45, 6, 1000, false);
+  cache.putWays(key, [{ v: 1 }]);
+  assert.ok(cache.findWays(45, 6, 1000, false));
+  t += 2000;
+  assert.equal(cache.findWays(45, 6, 1000, false), null, 'entrée expirée ignorée');
+  assert.equal(storage.getItem('tp_ways_v1_' + key), null, 'entrée expirée supprimée');
+});
+
+test('zone-cache : éviction des entrées les plus anciennes au-delà du maximum', () => {
+  let t = 0;
+  const cache = makeZoneCache(fakeStorage(), { maxEntries: 2, now: () => ++t });
+  cache.putWays(zoneKey(45, 6, 1000, false), [{ v: 1 }]);
+  cache.putWays(zoneKey(46, 6, 1000, false), [{ v: 2 }]);
+  cache.putWays(zoneKey(47, 6, 1000, false), [{ v: 3 }]);
+  assert.equal(cache.findWays(45, 6, 1000, false), null, 'entrée la plus ancienne évincée');
+  assert.ok(cache.findWays(46, 6, 1000, false));
+  assert.ok(cache.findWays(47, 6, 1000, false));
+});
+
+test('zone-cache : graphe en mémoire avec éviction du plus ancien', () => {
+  const cache = makeZoneCache(fakeStorage(), { maxGraphs: 2 });
+  const g1 = { nodes: [1] };
+  cache.setGraph('a', g1);
+  cache.setGraph('b', { nodes: [2] });
+  assert.equal(cache.getGraph('a'), g1);
+  cache.setGraph('c', { nodes: [3] });
+  assert.equal(cache.getGraph('a'), null, 'graphe le plus ancien évincé');
+  assert.ok(cache.getGraph('b'));
+  assert.ok(cache.getGraph('c'));
+});
+
+await testAsync('fetchTrailWays : le cache local évite tout second appel Overpass', async () => {
+  const payload = {
+    elements: [
+      { type: 'way', tags: { highway: 'path' }, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] },
+    ],
+  };
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  const cache = makeZoneCache(fakeStorage());
+  const keys = [];
+  const options = { cache, onWays: (k) => keys.push(k) };
+  const ways1 = await fetchTrailWays(45, 6, 1000, false, fetchFn, options);
+  assert.equal(calls, 1);
+  const ways2 = await fetchTrailWays(45, 6, 1000, false, fetchFn, options);
+  assert.equal(calls, 1, 'second appel servi par le cache');
+  assert.deepEqual(ways2, ways1);
+  assert.deepEqual(keys, [zoneKey(45, 6, 1000, false), zoneKey(45, 6, 1000, false)]);
+});
+
+await testAsync('fetchTrailWays : une zone en cache plus large couvre une demande plus petite', async () => {
+  const payload = {
+    elements: [
+      { type: 'way', tags: { highway: 'path' }, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] },
+    ],
+  };
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  const cache = makeZoneCache(fakeStorage());
+  await fetchTrailWays(45, 6, 4000, false, fetchFn, { cache });
+  assert.equal(calls, 1);
+  await fetchTrailWays(45, 6, 2000, false, fetchFn, { cache });
+  assert.equal(calls, 1, 'zone de 4 km en cache couvre la demande de 2 km');
+  await fetchTrailWays(45, 6, 2000, true, fetchFn, { cache });
+  assert.equal(calls, 2, 'option routes différente : nouvel appel');
+  await fetchTrailWays(45.01, 6, 2000, false, fetchFn, { cache });
+  assert.equal(calls, 3, 'autre cellule : nouvel appel');
+});
+
+await testAsync('fetchTrailWays : le repli sur zone réduite est caché sous sa propre clé', async () => {
+  const payload = {
+    elements: [
+      { type: 'way', tags: { highway: 'path' }, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] },
+    ],
+  };
+  let calls = 0;
+  const fetchFn = async () => {
+    calls++;
+    if (calls <= 5) return { ok: false, status: 504 };
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  const cache = makeZoneCache(fakeStorage());
+  const ways1 = await fetchTrailWays(45, 6, 3000, false, fetchFn, {
+    retries: 0,
+    sleepFn: async () => {},
+    cache,
+  });
+  assert.equal(calls, 6, 'grande zone en échec puis zone réduite (1800 m) en succès');
+  let calls2 = 0;
+  const fetchFn2 = async () => {
+    calls2++;
+    return { ok: false, status: 504 };
+  };
+  const ways2 = await fetchTrailWays(45, 6, 3000, false, fetchFn2, {
+    retries: 0,
+    sleepFn: async () => {},
+    cache,
+  });
+  assert.equal(calls2, 5, 'seule la grande zone est retentée, la zone réduite vient du cache');
+  assert.deepEqual(ways2, ways1);
+});
+
 console.log('--- elevation ---');
 function fakeStorage() {
   const map = new Map();
   return {
     getItem: (k) => (map.has(k) ? map.get(k) : null),
     setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+    key: (i) => [...map.keys()][i] ?? null,
+    get length() {
+      return map.size;
+    },
   };
 }
 
