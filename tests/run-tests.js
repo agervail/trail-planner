@@ -23,7 +23,7 @@ import {
   decodeTerrarium,
   sampleTileBilinear,
 } from '../js/elevation.js';
-import { generateLoops, loopToGpx, selectLoops, orientStartWithAscent, returnEdgeCost } from '../js/loops.js';
+import { generateLoops, loopToGpx, selectLoops, orientStartWithAscent, returnEdgeCost, computeRepetitionRatio } from '../js/loops.js';
 import { computeLoopProfile, sampleLoopProfile, slopeColor } from '../js/loop-profile.js';
 import { buildFit } from './fit-builder.js';
 
@@ -974,6 +974,22 @@ test('generateLoops : le retour permet les allers-retours routiers et pénalise 
   approx(returnEdgeCost({ to: 2, dist: 100, hw: 'path' }, 1, outEdges), 100, 1e-9, 'nouvelle arête');
 });
 
+test('computeRepetitionRatio : segments uniques répétés, boucle simple et aller-retour pur', () => {
+  const partial = new Map([
+    ['a', { dist: 100, count: 1 }],
+    ['b', { dist: 300, count: 2 }],
+  ]);
+  approx(computeRepetitionRatio(partial), 0.75, 1e-9, 'part des segments uniques répétés');
+  const simple = new Map([['a', { dist: 100, count: 1 }]]);
+  assert.equal(computeRepetitionRatio(simple), 0);
+  const outAndBack = new Map([
+    ['a', { dist: 100, count: 2 }],
+    ['b', { dist: 300, count: 2 }],
+  ]);
+  assert.equal(computeRepetitionRatio(outAndBack), 1);
+  assert.equal(computeRepetitionRatio(new Map()), 0);
+});
+
 test('generateLoops produit des boucles valides et déterministes', () => {
   const g = elevatedGrid();
   const startId = g.index.get(nodeKey(45.005, 6.005));
@@ -997,7 +1013,9 @@ test('generateLoops produit des boucles valides et déterministes', () => {
     assert.ok(loop.distanceKm > 0.5);
     assert.ok(loop.minutes > 0 && isFinite(loop.minutes));
     assert.ok(loop.ascentM >= 0);
+    assert.ok(loop.repetitionRatio >= 0 && loop.repetitionRatio <= 1);
     assert.equal(typeof loop.inTolerance, 'boolean');
+    assert.equal(typeof loop.repetitionExceeded, 'boolean');
   }
   const loops2 = generateLoops(opts);
   approx(loops2[0].distanceKm, loops[0].distanceKm, 1e-9, 'déterminisme (même seed)');
@@ -1083,6 +1101,31 @@ test('selectLoops : privilégie les boucles dans la tolérance', () => {
   const picked = selectLoops(candidates, 60, 0.15, 4);
   assert.deepEqual(picked.map((p) => p.minutes).sort((x, y) => x - y), [55, 62], 'seules les boucles dans 51-69 min sont retenues');
   assert.ok(picked.every((p) => p.inTolerance));
+});
+
+test('selectLoops : paramètre de répétition de 0 à 100 %', () => {
+  const mk = (repetitionRatio, minutes, id) => ({
+    minutes,
+    repetitionRatio,
+    distanceKm: 5,
+    ascentM: 300,
+    trailRatio: 0.8,
+    edgeSet: new Set([id]),
+    coords: [],
+    elevations: [],
+    nodeIds: [],
+  });
+  const candidates = [mk(0, 75, 'a'), mk(0.18, 60, 'b'), mk(1, 60, 'c')];
+  const ids = (loops) => loops.map((loop) => [...loop.edgeSet][0]);
+  const strict = selectLoops(candidates, 60, 0.5, 4, null, 0);
+  assert.deepEqual(ids(strict), ['a', 'b', 'c'], 'à 0 %, la répétition est fortement pénalisée');
+  assert.deepEqual(strict.map((loop) => loop.repetitionExceeded), [false, true, true]);
+  const standard = selectLoops(candidates, 60, 0.5, 4, null, 0.3);
+  assert.deepEqual(ids(standard), ['b', 'a', 'c'], 'à 30 %, une répétition de 18 % reste compétitive');
+  assert.deepEqual(standard.map((loop) => loop.repetitionExceeded), [false, false, true]);
+  const unlimited = selectLoops(candidates, 60, 0.5, 4, null, 1);
+  assert.deepEqual(ids(unlimited), ['b', 'c', 'a'], 'à 100 %, l’aller-retour pur est autorisé');
+  assert.ok(unlimited.every((loop) => !loop.repetitionExceeded));
 });
 
 test('selectLoops : sans boucle dans la tolérance, retourne les plus proches', () => {
