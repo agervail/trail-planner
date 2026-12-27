@@ -45,7 +45,11 @@
             <option value="0.9">Soutenu</option>
           </select>
         </label>
-        <label class="checkbox"><input id="input-roads" type="checkbox"> Autoriser les petites routes</label>
+        <label>Répétition autorisée (%)
+          <input id="input-repetition" type="number" min="0" max="100" step="5" value="30">
+        </label>
+        <p class="muted small">Part des segments empruntés plusieurs fois. 0 % pénalise fortement les retours sur ses pas, 100 % autorise l’aller-retour pur.</p>
+        <label class="checkbox"><input id="input-roads" type="checkbox" checked> Autoriser les petites routes</label>
         <details class="constraints">
           <summary>Contraintes avancées</summary>
           <div class="row">

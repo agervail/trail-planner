@@ -1,4 +1,4 @@
-const WAYS_PREFIX = 'tp_ways_v1_';
+const WAYS_PREFIX = 'tp_ways_v2_';
 const TTL_MS = 7 * 24 * 3600 * 1000;
 const MAX_ENTRIES = 12;
 const MAX_GRAPHS = 4;

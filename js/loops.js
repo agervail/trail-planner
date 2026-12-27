@@ -7,6 +7,22 @@ function edgeKey(a, b) {
   return a < b ? a + '-' + b : b + '-' + a;
 }
 
+export function returnEdgeCost(edge, from, outEdges) {
+  const repeated = outEdges.has(edgeKey(from, edge.to));
+  const repeatPenalty = repeated ? (isTrail(edge.hw) ? 5 : 1.25) : 1;
+  return edge.dist * surfaceFactor(edge.hw) * repeatPenalty;
+}
+
+export function computeRepetitionRatio(edgeUses) {
+  let uniqueM = 0;
+  let repeatedM = 0;
+  for (const edge of edgeUses.values()) {
+    uniqueM += edge.dist;
+    if (edge.count > 1) repeatedM += edge.dist;
+  }
+  return uniqueM > 0 ? repeatedM / uniqueM : 0;
+}
+
 function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromStart) {
   const nodes = graph.nodes;
   const targetDist = dTargetKm * (0.75 + rng() * 0.6);
@@ -53,18 +69,14 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromSt
   }
   if (dist < goalOut * 0.25) return null;
 
-  const ret = dijkstra(
-    graph,
-    cur,
-    startId,
-    (e, from) => e.dist * surfaceFactor(e.hw) * (outEdges.has(edgeKey(from, e.to)) ? 5 : 1)
-  );
+  const ret = dijkstra(graph, cur, startId, (e, from) => returnEdgeCost(e, from, outEdges));
   if (!ret || ret.path.length < 2) return null;
 
   const full = outPath.concat(ret.path.slice(1));
   const coords = [];
   const elevations = [];
   const edgeSet = new Set();
+  const edgeUses = new Map();
   let totalM = 0;
   let trailM = 0;
   for (let i = 0; i < full.length; i++) {
@@ -75,7 +87,11 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromSt
       const p = nodes[full[i - 1]];
       const d = haversine(p.lat, p.lon, n.lat, n.lon);
       totalM += d;
-      edgeSet.add(edgeKey(full[i - 1], full[i]));
+      const key = edgeKey(full[i - 1], full[i]);
+      edgeSet.add(key);
+      const use = edgeUses.get(key) || { dist: d, count: 0 };
+      use.count++;
+      edgeUses.set(key, use);
       const ew = (graph.adj.get(full[i - 1]) || []).find((e) => e.to === full[i]);
       if (ew && isTrail(ew.hw)) trailM += d;
     }
@@ -98,6 +114,7 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromSt
     ascentM: Math.round(gain),
     minutes,
     trailRatio: totalM > 0 ? trailM / totalM : 0,
+    repetitionRatio: computeRepetitionRatio(edgeUses),
     edgeSet,
   });
 }
@@ -119,12 +136,26 @@ export function orientStartWithAscent(loop) {
   return loop;
 }
 
-export function selectLoops(candidates, targetMinutes, tolerance, maxLoops = 4, constraints = null) {
+export function selectLoops(
+  candidates,
+  targetMinutes,
+  tolerance,
+  maxLoops = 4,
+  constraints = null,
+  maxRepetitionRatio = 0.3
+) {
   const delta = (c) => Math.abs(c.minutes - targetMinutes) / targetMinutes;
-  const score = (c) =>
-    3 * (1 - Math.min(delta(c), 1)) +
-    0.5 * (c.trailRatio || 0) +
-    0.3 * Math.min((c.ascentM || 0) / 400, 1);
+  const repetitionLimit = Math.max(0, Math.min(1, maxRepetitionRatio));
+  const score = (c) => {
+    const excess = Math.max(0, (c.repetitionRatio || 0) - repetitionLimit);
+    const repetitionPenalty = excess > 0 && repetitionLimit < 1 ? 2 + (2 * excess) / (1 - repetitionLimit) : 0;
+    return (
+      3 * (1 - Math.min(delta(c), 1)) +
+      0.5 * (c.trailRatio || 0) +
+      0.3 * Math.min((c.ascentM || 0) / 400, 1) -
+      repetitionPenalty
+    );
+  };
   const passes = (c) => {
     if (!constraints) return true;
     if (constraints.maxAscentM != null && (c.ascentM || 0) > constraints.maxAscentM) return false;
@@ -153,6 +184,7 @@ export function selectLoops(candidates, targetMinutes, tolerance, maxLoops = 4, 
   return picked.map((c) => ({
     ...c,
     inTolerance: delta(c) <= tolerance,
+    repetitionExceeded: (c.repetitionRatio || 0) > repetitionLimit,
     constraintsRelaxed: relaxed,
   }));
 }
@@ -167,9 +199,10 @@ export function generateLoops(options) {
     effortIF = null,
     ascentRatio = 0.08,
     seed = null,
-    iterations = 80,
+    iterations = 160,
     maxLoops = 4,
     constraints = null,
+    maxRepetitionRatio = 0.3,
   } = options;
   const rng = mulberry32(seed === null ? Math.floor(Math.random() * 2 ** 31) : seed);
   const dTarget = expectedDistanceKm(model, targetMinutes / 60, effortIF, ascentRatio);
@@ -183,7 +216,7 @@ export function generateLoops(options) {
     const c = attemptLoop(graph, startId, dTarget, rng, model, effortIF, distFromStart);
     if (c) candidates.push(c);
   }
-  return selectLoops(candidates, targetMinutes, tolerance, maxLoops, constraints);
+  return selectLoops(candidates, targetMinutes, tolerance, maxLoops, constraints, maxRepetitionRatio);
 }
 
 export function loopToGpx(loop, name) {

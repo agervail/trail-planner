@@ -147,7 +147,9 @@ function renderModelSummary() {
   lines.push(`<strong>Modèle « ${sportLabel} »</strong> : ` +
     (m.source === 'regression'
       ? `régression sur ${m.n} activité(s)${m.hrNormalized ? ' (durées normalisées FC)' : ''}.`
-      : `Naismith par défaut (importuez ≥ 2 activités de ce sport pour calibrer).`));
+      : m.source === 'single'
+        ? 'calibration provisoire sur 1 activité (proportions Naismith ajustées à sa durée).'
+        : `Naismith par défaut (importez une activité de ce sport pour calibrer).`));
   lines.push(`<div class="formula">temps (h) = ${m.a.toFixed(3)} × dist(km) + ${m.b.toFixed(3)} × D+(km)</div>`);
   lines.push('<ul>');
   lines.push(`<li>Allure à plat ≈ <strong>${flatSpeed} km/h</strong> ; coût du D+ ≈ <strong>${climbCost} min / 100 m</strong></li>`);
@@ -160,7 +162,7 @@ function renderModelSummary() {
   } else {
     lines.push('<li>Pas assez d\'activités avec FC : curseur d\'effort désactivé.</li>');
   }
-  if (m.source === 'regression' && m.n < 3) {
+  if (m.source !== 'naismith' && m.n < 3) {
     lines.push('<li><span class="badge warn">échantillon faible</span> prédictions fragiles, importez d\'autres sorties.</li>');
   }
   if (m.excludedIds.length) {
@@ -290,7 +292,7 @@ function renderLoops() {
         <div class="loop-stats">
           ${fmtKm(loop.distanceKm)} · D+ ${loop.ascentM} m · <strong>${fmtDuration(loop.minutes)}</strong>
           ${hr ? ' · FC ' + hr : ''}<br>
-          <span class="muted small">${Math.round(loop.trailRatio * 100)} % de sentier${hasProfile ? ' · D− ' + profile.lossM + ' m · pente max ' + Math.round(profile.maxSlopePct) + ' %' : ''}</span>
+          <span class="muted small">${Math.round(loop.trailRatio * 100)} % de sentier · répétition ${Math.round((loop.repetitionRatio || 0) * 100)} %${loop.repetitionExceeded ? ' (au-dessus du réglage)' : ''}${hasProfile ? ' · D− ' + profile.lossM + ' m · pente max ' + Math.round(profile.maxSlopePct) + ' %' : ''}</span>
         </div>
         ${hasProfile ? `<div class="loop-profile">
           <canvas class="profile-canvas" data-idx="${i}"></canvas>
@@ -536,6 +538,8 @@ async function onGenerate() {
   }
   const targetMinutes = clamp(parseInt($('input-duration').value, 10) || 60, 10, 600);
   const tolerance = clamp((parseInt($('input-tolerance').value, 10) || 15) / 100, 0.05, 0.5);
+  const repetitionRaw = parseInt($('input-repetition').value, 10);
+  const maxRepetitionRatio = clamp((isFinite(repetitionRaw) ? repetitionRaw : 30) / 100, 0, 1);
   const effortIF = parseFloat($('input-effort').value);
   const includeRoads = $('input-roads').checked;
   const maxAscentRaw = parseInt($('input-max-ascent').value, 10);
@@ -620,6 +624,7 @@ async function onGenerate() {
         effortIF: model.hrNormalized ? effortIF : null,
         ascentRatio,
         constraints: hasConstraints ? constraints : null,
+        maxRepetitionRatio,
       });
       const delta = loops.length
         ? Math.min(...loops.map((l) => Math.abs(l.minutes - targetMinutes) / targetMinutes))
@@ -637,6 +642,8 @@ async function onGenerate() {
       setStatus('Aucune boucle trouvée, même en élargissant la zone. Essayez une autre durée ou un autre départ, assouplissez les contraintes ou cochez « Autoriser les petites routes ».', true);
     } else if (bestLoops.some((l) => l.constraintsRelaxed)) {
       setStatus(`${bestLoops.length} boucle(s) suggérée(s), mais aucune ne respecte toutes vos contraintes — sélection assouplie.`, true);
+    } else if (bestLoops.some((l) => l.repetitionExceeded)) {
+      setStatus(`${bestLoops.length} boucle(s) suggérée(s), dont certaines au-dessus de la répétition autorisée de ${Math.round(maxRepetitionRatio * 100)} %.`, true);
     } else if (bestDelta > tolerance) {
       setStatus(`${bestLoops.length} boucle(s) suggérée(s), mais aucune dans la tolérance de ${Math.round(tolerance * 100)} % — les durées restent indicatives.`, true);
     } else {
