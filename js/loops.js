@@ -7,6 +7,12 @@ function edgeKey(a, b) {
   return a < b ? a + '-' + b : b + '-' + a;
 }
 
+export function returnEdgeCost(edge, from, outEdges) {
+  const repeated = outEdges.has(edgeKey(from, edge.to));
+  const repeatPenalty = repeated ? (isTrail(edge.hw) ? 5 : 1.25) : 1;
+  return edge.dist * surfaceFactor(edge.hw) * repeatPenalty;
+}
+
 function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromStart) {
   const nodes = graph.nodes;
   const targetDist = dTargetKm * (0.75 + rng() * 0.6);
@@ -53,12 +59,7 @@ function attemptLoop(graph, startId, dTargetKm, rng, model, effortIF, distFromSt
   }
   if (dist < goalOut * 0.25) return null;
 
-  const ret = dijkstra(
-    graph,
-    cur,
-    startId,
-    (e, from) => e.dist * surfaceFactor(e.hw) * (outEdges.has(edgeKey(from, e.to)) ? 5 : 1)
-  );
+  const ret = dijkstra(graph, cur, startId, (e, from) => returnEdgeCost(e, from, outEdges));
   if (!ret || ret.path.length < 2) return null;
 
   const full = outPath.concat(ret.path.slice(1));
@@ -167,7 +168,7 @@ export function generateLoops(options) {
     effortIF = null,
     ascentRatio = 0.08,
     seed = null,
-    iterations = 80,
+    iterations = 160,
     maxLoops = 4,
     constraints = null,
   } = options;

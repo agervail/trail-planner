@@ -83,17 +83,33 @@ export function fitModel(activities, sport, settings = {}) {
     refIF: REF_IF,
     hrMax: settings.hrMax > 0 ? settings.hrMax : estimateHrMax(activities),
   };
-  if (usable.length < 2) {
+  if (usable.length === 0) {
     return {
       ...base,
       source: 'naismith',
       a: preset.a,
       b: preset.b,
-      n: usable.length,
+      n: 0,
       r2: null,
       hrNormalized: false,
       excludedIds: [],
-      usableIds: usable.map((a) => a.id),
+      usableIds: [],
+    };
+  }
+  if (usable.length === 1) {
+    const activity = usable[0];
+    const predictedHours = preset.a * activity.distanceKm + preset.b * (activity.ascentM / 1000);
+    const scale = activity.durationSec / 3600 / predictedHours;
+    return {
+      ...base,
+      source: 'single',
+      a: preset.a * scale,
+      b: preset.b * scale,
+      n: 1,
+      r2: null,
+      hrNormalized: false,
+      excludedIds: [],
+      usableIds: [activity.id],
     };
   }
 

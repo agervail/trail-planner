@@ -147,7 +147,9 @@ function renderModelSummary() {
   lines.push(`<strong>Modèle « ${sportLabel} »</strong> : ` +
     (m.source === 'regression'
       ? `régression sur ${m.n} activité(s)${m.hrNormalized ? ' (durées normalisées FC)' : ''}.`
-      : `Naismith par défaut (importuez ≥ 2 activités de ce sport pour calibrer).`));
+      : m.source === 'single'
+        ? 'calibration provisoire sur 1 activité (proportions Naismith ajustées à sa durée).'
+        : `Naismith par défaut (importez une activité de ce sport pour calibrer).`));
   lines.push(`<div class="formula">temps (h) = ${m.a.toFixed(3)} × dist(km) + ${m.b.toFixed(3)} × D+(km)</div>`);
   lines.push('<ul>');
   lines.push(`<li>Allure à plat ≈ <strong>${flatSpeed} km/h</strong> ; coût du D+ ≈ <strong>${climbCost} min / 100 m</strong></li>`);
@@ -160,7 +162,7 @@ function renderModelSummary() {
   } else {
     lines.push('<li>Pas assez d\'activités avec FC : curseur d\'effort désactivé.</li>');
   }
-  if (m.source === 'regression' && m.n < 3) {
+  if (m.source !== 'naismith' && m.n < 3) {
     lines.push('<li><span class="badge warn">échantillon faible</span> prédictions fragiles, importez d\'autres sorties.</li>');
   }
   if (m.excludedIds.length) {

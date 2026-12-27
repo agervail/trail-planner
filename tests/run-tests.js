@@ -23,7 +23,7 @@ import {
   decodeTerrarium,
   sampleTileBilinear,
 } from '../js/elevation.js';
-import { generateLoops, loopToGpx, selectLoops, orientStartWithAscent } from '../js/loops.js';
+import { generateLoops, loopToGpx, selectLoops, orientStartWithAscent, returnEdgeCost } from '../js/loops.js';
 import { computeLoopProfile, sampleLoopProfile, slopeColor } from '../js/loop-profile.js';
 import { buildFit } from './fit-builder.js';
 
@@ -323,7 +323,7 @@ test('fitModel exclut les valeurs aberrantes', () => {
   approx(m.b, 1.0, 0.05, 'coef D+');
 });
 
-test('fitModel : repli Naismith et filtrage par sport', () => {
+test('fitModel : Naismith sans activité, calibration provisoire avec une activité et filtrage par sport', () => {
   const m0 = fitModel([], 'course', {});
   assert.equal(m0.source, 'naismith');
   assert.equal(m0.a, 0.1);
@@ -333,9 +333,10 @@ test('fitModel : repli Naismith et filtrage par sport', () => {
   assert.equal(m1.source, 'naismith', 'une activité VTT ne calibre pas la course');
   assert.equal(m1.n, 0);
   const m2 = fitModel(acts, 'vtt', {});
-  assert.equal(m2.source, 'naismith');
+  assert.equal(m2.source, 'single');
   assert.equal(m2.n, 1);
-  approx(m2.a, 0.0667, 1e-4, 'preset vtt');
+  approx(m2.a / m2.b, 0.0667, 1e-4, 'proportions du preset vtt conservées');
+  approx(predictMinutes(m2, 20, 500), 120, 1e-6, 'durée de la seule activité reproduite');
 });
 
 test('medianAscentRatio et estimateLthr', () => {
@@ -412,6 +413,7 @@ test('nearestNode et surfaceFactor', () => {
   assert.equal(surfaceFactor('path'), 1);
   assert.equal(surfaceFactor('residential'), 1.7);
   assert.equal(surfaceFactor('inconnu'), 1.3);
+  assert.ok(surfaceFactor('tertiary') > surfaceFactor('residential'));
 });
 
 function fragmentedWays() {
@@ -444,8 +446,11 @@ test('buildOverpassQuery', () => {
   assert.ok(q.includes('around:1500,45.200000,5.900000'));
   assert.ok(q.includes('path|footway|track'));
   assert.ok(!q.includes('residential'));
+  assert.ok(!q.includes('tertiary'));
   const q2 = buildOverpassQuery(45.2, 5.9, 1500, true);
   assert.ok(q2.includes('residential'));
+  assert.ok(q2.includes('tertiary'));
+  assert.ok(!q2.includes('primary') && !q2.includes('secondary'));
 });
 
 await testAsync('fetchTrailWays : parsing et repli sur endpoint secondaire', async () => {
@@ -554,6 +559,14 @@ test('zoneKey : format stable par zone et option routes', () => {
   assert.equal(zoneKey(45.1234, 6.5678, 1500, true), '45.123_6.568_1500_1');
 });
 
+test('zone-cache : ignore les ways des versions précédentes', () => {
+  const storage = fakeStorage();
+  const key = zoneKey(45, 6, 1000, true);
+  storage.setItem('tp_ways_v1_' + key, JSON.stringify({ t: 1000000, v: [{ v: 1 }] }));
+  const cache = makeZoneCache(storage, { now: () => 1000000 });
+  assert.equal(cache.findWays(45, 6, 1000, true), null);
+});
+
 test('zone-cache : findWays exact, recouvrement par zone plus large, option routes', () => {
   const cache = makeZoneCache(fakeStorage());
   const ways = [{ tags: { highway: 'path' }, geometry: [{ lat: 1, lon: 2 }, { lat: 1.001, lon: 2 }] }];
@@ -578,7 +591,7 @@ test('zone-cache : expiration après TTL', () => {
   assert.ok(cache.findWays(45, 6, 1000, false));
   t += 2000;
   assert.equal(cache.findWays(45, 6, 1000, false), null, 'entrée expirée ignorée');
-  assert.equal(storage.getItem('tp_ways_v1_' + key), null, 'entrée expirée supprimée');
+  assert.equal(storage.getItem('tp_ways_v2_' + key), null, 'entrée expirée supprimée');
 });
 
 test('zone-cache : éviction des entrées les plus anciennes au-delà du maximum', () => {
@@ -953,6 +966,13 @@ function elevatedGrid() {
 }
 
 const LOOP_MODEL = { a: 0.2, b: 1.667, hrNormalized: false, refIF: 0.8, source: 'naismith' };
+
+test('generateLoops : le retour permet les allers-retours routiers et pénalise les sentiers répétés', () => {
+  const outEdges = new Set(['0-1']);
+  approx(returnEdgeCost({ to: 1, dist: 100, hw: 'residential' }, 0, outEdges), 212.5, 1e-9, 'route répétée');
+  approx(returnEdgeCost({ to: 1, dist: 100, hw: 'path' }, 0, outEdges), 500, 1e-9, 'sentier répété');
+  approx(returnEdgeCost({ to: 2, dist: 100, hw: 'path' }, 1, outEdges), 100, 1e-9, 'nouvelle arête');
+});
 
 test('generateLoops produit des boucles valides et déterministes', () => {
   const g = elevatedGrid();

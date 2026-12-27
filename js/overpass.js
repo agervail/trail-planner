@@ -4,7 +4,7 @@ export function buildOverpassQuery(lat, lon, radius, includeRoads) {
   const around = `(around:${Math.round(radius)},${lat.toFixed(6)},${lon.toFixed(6)})`;
   const paths = `way["highway"~"^(path|footway|track|trail|steps|pedestrian)$"]${around};`;
   const roads = includeRoads
-    ? `way["highway"~"^(service|unclassified|residential|living_street)$"]${around};`
+    ? `way["highway"~"^(service|unclassified|residential|living_street|tertiary)$"]${around};`
     : '';
   return `[out:json][timeout:25];(${paths}${roads});out geom;`;
 }

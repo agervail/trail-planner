@@ -11,6 +11,7 @@ const SURFACE_FACTORS = {
   unclassified: 1.6,
   residential: 1.7,
   living_street: 1.5,
+  tertiary: 2.2,
 };
 
 export function surfaceFactor(hw) {
